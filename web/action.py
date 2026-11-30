@@ -252,6 +252,9 @@ class WebAction:
             "preview_mikan_rss": self.__preview_mikan_rss,
             "save_mikan_default_setting": self.__save_mikan_default_setting,
             "get_mikan_userscript": self.__get_mikan_userscript,
+            "rescrape_mikan_tmdb": self.__rescrape_mikan_tmdb,
+            "delete_mikan_history": self.__delete_mikan_history,
+            "re_mikan_history": self.__re_mikan_history,
         }
         # 远程命令响应
         self._commands = {
@@ -5468,9 +5471,30 @@ class WebAction:
 
     @staticmethod
     def __get_mikan_userscript(data):
-        origin = ((data or {}).get("origin") or "").strip().rstrip("/")
+        origin = str((data or {}).get("origin") or "").strip().rstrip("/")
         if not origin:
-            origin = (Config().get_config("app") or {}).get("domain") or "http://127.0.0.1:3000"
-        api_key = (Config().get_config("security") or {}).get("api_key") or ""
+            raw_domain = (Config().get_config("app") or {}).get("domain")
+            origin = str(raw_domain if raw_domain is not None else "").strip().rstrip("/") or "http://127.0.0.1:3000"
+        api_key = MikanManager().get_or_init_api_key()
         script = MikanManager.build_userscript(origin, api_key)
         return {"code": 0, "script": script}
+
+    @staticmethod
+    def __rescrape_mikan_tmdb(data):
+        sub_id = str((data or {}).get("id") or "").strip()
+        tmdbid = str((data or {}).get("tmdbid") or "").strip()
+        season = (data or {}).get("season")
+        code, msg, item = MikanManager().rescrape_subscription_tmdb(sub_id=sub_id, tmdbid=tmdbid, season=season)
+        return {"code": code, "msg": msg, "item": item}
+
+    @staticmethod
+    def __delete_mikan_history(data):
+        hist_id = str((data or {}).get("id") or "").strip()
+        code, msg = MikanManager().delete_history(hist_id)
+        return {"code": code, "msg": msg}
+
+    @staticmethod
+    def __re_mikan_history(data):
+        hist_id = str((data or {}).get("id") or "").strip()
+        code, msg = MikanManager().resubscribe_from_history(hist_id)
+        return {"code": code, "msg": msg}

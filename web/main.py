@@ -1061,25 +1061,49 @@ def mikan_rss():
     mgr = MikanManager()
     Items = mgr.get_subscriptions()
     DefaultSetting = mgr.get_default_settings()
-    DownloadSettings = {did: attr["name"] for did, attr in Downloader().get_download_setting().items()}
+    DownloadSettings = {str(did): attr["name"] for did, attr in Downloader().get_download_setting().items()}
+    raw_domain = (Config().get_config("app") or {}).get("domain")
+    app_domain = str(raw_domain if raw_domain is not None else "").strip().rstrip("/")
+    server_url = app_domain if app_domain else request.host_url.rstrip("/")
+    api_key = mgr.get_or_init_api_key()
+    UserscriptTemplate = MikanManager.build_userscript(server_url=server_url, api_key=api_key)
     return render_template("rss/mikan_rss.html",
                            Items=Items,
                            Count=len(Items),
                            DefaultSetting=DefaultSetting,
                            DownloadSettings=DownloadSettings,
                            QuickIncludes=mgr.QUICK_INCLUDE_PRESETS,
-                           QuickExcludes=mgr.QUICK_EXCLUDE_PRESETS)
+                           QuickExcludes=mgr.QUICK_EXCLUDE_PRESETS,
+                           MikanApiKey=api_key,
+                           MikanServerUrl=server_url,
+                           UserscriptCode=UserscriptTemplate)
 
 
-# Mikan 油猴脚本一键安装地址
+# Mikan 订阅历史页面
+@App.route('/mikan_rss_history', methods=['POST', 'GET'])
+@login_required
+def mikan_rss_history():
+    Items = MikanManager().get_history()
+    return render_template("rss/mikan_rss_history.html",
+                           Items=Items,
+                           Count=len(Items))
+
+
+# Mikan 油猴脚本一键安装与下载文件地址
 @App.route('/mikan.user.js', methods=['GET'])
 @login_required
 def mikan_userscript():
-    app_domain = (Config().get_config("app") or {}).get("domain") or ""
-    server_url = app_domain.strip().rstrip("/") if app_domain.strip() else request.host_url.rstrip("/")
-    api_key = (Config().get_config("security") or {}).get("api_key") or ""
+    mgr = MikanManager()
+    raw_domain = (Config().get_config("app") or {}).get("domain")
+    app_domain = str(raw_domain if raw_domain is not None else "").strip().rstrip("/")
+    req_origin = str(request.args.get("origin") or "").strip().rstrip("/")
+    server_url = req_origin or app_domain or request.host_url.rstrip("/")
+    api_key = mgr.get_or_init_api_key()
     script_text = MikanManager.build_userscript(server_url=server_url, api_key=api_key)
-    return Response(script_text, mimetype="text/javascript; charset=utf-8")
+    resp = Response(script_text, mimetype="text/javascript; charset=utf-8")
+    if request.args.get("download") == "1":
+        resp.headers["Content-Disposition"] = "attachment; filename=nastool-mikan.user.js"
+    return resp
 
 
 # 供油猴脚本跨域一键发送 Mikan 订阅的接口
@@ -1093,21 +1117,21 @@ def api_mikan_subscribe():
     if request.method == "OPTIONS":
         return make_response(("", 204, cors_headers))
 
-    # 校验 apikey（支持 URL query ?apikey=xxx 或 Authorization: Bearer xxx）
-    expected_key = (Config().get_config("security") or {}).get("api_key") or ""
-    req_key = (request.args.get("apikey") or "").strip()
+    # 校验 apikey（支持系统 security.api_key 或自动生成的专属 mikan_token）
+    mgr = MikanManager()
+    req_key = str(request.args.get("apikey") or "").strip()
     if not req_key:
-        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        auth_hdr = str(request.headers.get("Authorization") or "").strip()
         if auth_hdr:
             req_key = auth_hdr.split()[-1]
-    if not expected_key or req_key != expected_key:
-        resp = make_response({"code": 401, "success": False, "message": "API Key 校验未通过"})
+    if not mgr.verify_api_key(req_key):
+        resp = make_response({"code": 401, "success": False, "message": "API Key 校验未通过，请重新复制最新油猴脚本"})
         resp.status_code = 401
         resp.headers.update(cors_headers)
         return resp
 
     payload = request.get_json(silent=True) or request.form.to_dict() or {}
-    code, msg, item = MikanManager().add_or_update_from_mikan(payload)
+    code, msg, item = mgr.add_or_update_from_mikan(payload)
     resp = make_response({
         "code": code,
         "success": code == 0,

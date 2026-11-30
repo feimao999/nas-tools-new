@@ -24,19 +24,26 @@ from app.utils.types import MediaType, SearchType, SystemConfigKey
 from config import Config
 
 _mikan_lock = Lock()
+WEEK_SECONDS = 7 * 86400
+MAX_TMDB_EP_CHECKS = 3  # 共检查 3 次：订阅时第 1 次 + 接下来 2 个星期各 1 次
 
 
 @singleton
 class MikanManager:
     """
     独立的 Mikan（蜜柑计划）订阅管理与定时追更下载引擎
-    拥有独立调度器与数据存储，完全不干扰「自定义订阅」或「电视剧订阅」
+    拥有独立调度器、TMDB 横版刮削、总集数三段式检查与完结自动归档历史，完全不干扰「自定义订阅」或「电视剧订阅」
     """
 
     QUICK_INCLUDE_PRESETS = [
         {"key": "chs_jpn", "label": "简日双语", "pattern": r"简日|简中双语|JPSC|CHS[&_+\-\s]?JPN|JPN[&_+\-\s]?CHS"},
         {"key": "chs", "label": "简体/简中", "pattern": r"简体|简中|简日|\bCHS\b|\bGB\b|\bJPSC\b"},
         {"key": "chs_cht", "label": "简繁双语", "pattern": r"简繁|双语字幕|CHS[&_+\-\s]?CHT|CHT[&_+\-\s]?CHS"},
+        {
+            "key": "chs_cht_jpn",
+            "label": "简日繁/简繁日",
+            "pattern": r"简日繁|简繁日|繁简日|繁日简|日简繁|三语|CHS[&_+\-\s]*CHT[&_+\-\s]*JPN|JPSC[&_+\-\s]*JPTC",
+        },
         {"key": "cht", "label": "繁体/繁日", "pattern": r"繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b"},
         {"key": "soft_sub", "label": "内封", "pattern": r"内封|软字幕"},
         {"key": "hard_sub", "label": "内嵌", "pattern": r"内嵌|硬字幕"},
@@ -54,12 +61,13 @@ class MikanManager:
         "default_enable_download": False,
         "global_interval_enable": True,
         "global_interval": 120,
-        "default_interval": 120,
+        "auto_complete_delete": True,
         "download_setting": "",
         "save_path": "",
         "proxy": False,
         "recognization": "Y",
         "mikan_domain": "",
+        "mikan_token": "",
     }
 
     _scheduler = None
@@ -71,21 +79,53 @@ class MikanManager:
         self.downloader = Downloader()
         self.reload_scheduler()
 
-    # -------------------- 配置与数据读写 --------------------
+    # -------------------- 配置与 API 密钥安全读写 --------------------
 
     def get_default_settings(self) -> dict:
         saved = self.systemconfig.get(SystemConfigKey.MikanDefaultSetting)
         merged = dict(self.DEFAULT_SETTINGS)
         if isinstance(saved, dict):
             merged.update(saved)
-        merged["default_enable_download"] = bool(merged.get("default_enable_download", False))
-        merged["global_interval_enable"] = bool(merged.get("global_interval_enable", True))
-        merged["proxy"] = bool(merged.get("proxy", False))
+        merged["default_enable_download"] = self._to_bool(merged.get("default_enable_download", False))
+        merged["global_interval_enable"] = self._to_bool(merged.get("global_interval_enable", True))
+        merged["auto_complete_delete"] = self._to_bool(merged.get("auto_complete_delete", True))
+        merged["proxy"] = self._to_bool(merged.get("proxy", False))
         merged["global_interval"] = self._safe_interval(merged.get("global_interval"), 120)
-        merged["default_interval"] = self._safe_interval(merged.get("default_interval"), 120)
         merged["recognization"] = "N" if str(merged.get("recognization", "Y")).upper() == "N" else "Y"
+        merged["download_setting"] = str(merged.get("download_setting") or "").strip()
+        merged["save_path"] = str(merged.get("save_path") or "").strip()
         merged["mikan_domain"] = str(merged.get("mikan_domain") or "").strip().rstrip("/")
+        merged["mikan_token"] = str(merged.get("mikan_token") or "").strip()
         return merged
+
+    def get_or_init_api_key(self) -> str:
+        """
+        安全获取油猴脚本通信密钥：
+        优先读取系统 security.api_key（兼容 YAML 纯数字 int 类型）；
+        若系统未配置 api_key，则自动生成并持久化专属 mikan_token，确保油猴开箱即用不报 500/401。
+        """
+        sec_cfg = Config().get_config("security") or {}
+        sys_key = str(sec_cfg.get("api_key") if sec_cfg.get("api_key") is not None else "").strip()
+        if sys_key:
+            return sys_key
+        settings = self.get_default_settings()
+        if not settings.get("mikan_token"):
+            settings["mikan_token"] = uuid.uuid4().hex[:20]
+            self.systemconfig.set(SystemConfigKey.MikanDefaultSetting, settings)
+        return settings["mikan_token"]
+
+    def verify_api_key(self, req_key: str) -> bool:
+        candidate = str(req_key or "").strip()
+        if not candidate:
+            return False
+        sec_cfg = Config().get_config("security") or {}
+        sys_key = str(sec_cfg.get("api_key") if sec_cfg.get("api_key") is not None else "").strip()
+        if sys_key and candidate == sys_key:
+            return True
+        mikan_tok = self.get_default_settings().get("mikan_token") or ""
+        if mikan_tok and candidate == mikan_tok:
+            return True
+        return False
 
     def save_default_settings(self, data: dict) -> dict:
         current = self.get_default_settings()
@@ -96,8 +136,8 @@ class MikanManager:
                 current["global_interval_enable"] = self._to_bool(data.get("global_interval_enable"))
             if "global_interval" in data:
                 current["global_interval"] = self._safe_interval(data.get("global_interval"), 120)
-            if "default_interval" in data:
-                current["default_interval"] = self._safe_interval(data.get("default_interval"), 120)
+            if "auto_complete_delete" in data:
+                current["auto_complete_delete"] = self._to_bool(data.get("auto_complete_delete"))
             if "download_setting" in data:
                 current["download_setting"] = str(data.get("download_setting") or "").strip()
             if "save_path" in data:
@@ -111,6 +151,8 @@ class MikanManager:
         self.systemconfig.set(SystemConfigKey.MikanDefaultSetting, current)
         self.reload_scheduler()
         return current
+
+    # -------------------- 订阅与历史数据读写 --------------------
 
     def get_subscriptions(self) -> list:
         raw = self.systemconfig.get(SystemConfigKey.MikanSubscriptions)
@@ -127,6 +169,52 @@ class MikanManager:
     def _save_subscriptions(self, items: list):
         self.systemconfig.set(SystemConfigKey.MikanSubscriptions, items)
 
+    def get_history(self) -> list:
+        raw = self.systemconfig.get(SystemConfigKey.MikanHistory)
+        if not isinstance(raw, list):
+            return []
+        return [h for h in raw if isinstance(h, dict)]
+
+    def _save_history(self, items: list):
+        self.systemconfig.set(SystemConfigKey.MikanHistory, items)
+
+    def delete_history(self, hist_id: str) -> tuple:
+        hid = str(hist_id or "").strip()
+        with _mikan_lock:
+            hist = [h for h in self.get_history() if str(h.get("id")) != hid]
+            self._save_history(hist)
+        return 0, "已删除历史记录"
+
+    def resubscribe_from_history(self, hist_id: str) -> tuple:
+        hid = str(hist_id or "").strip()
+        target = None
+        for h in self.get_history():
+            if str(h.get("id")) == hid:
+                target = dict(h)
+                break
+        if not target:
+            return 1, "未找到该历史记录"
+        payload = {
+            "rss_url": target.get("rss_url") or "",
+            "bangumi_id": target.get("bangumi_id") or "",
+            "subgroup_id": target.get("subgroup_id") or "",
+            "name": target.get("name") or "",
+            "subgroup_name": target.get("subgroup_name") or "",
+            "tmdbid": target.get("tmdbid") or "",
+            "season": target.get("season_num") or 1,
+            "poster": target.get("poster") or "",
+            "image": target.get("image") or "",
+            "bangumi_url": target.get("bangumi_url") or "",
+            "format_filter": target.get("format_filter") or "",
+            "quick_includes": target.get("quick_includes") or [],
+            "quick_excludes": target.get("quick_excludes") or [],
+            "custom_include": target.get("custom_include") or "",
+            "custom_exclude": target.get("custom_exclude") or "",
+            "enabled": False,
+        }
+        code, msg, _ = self.add_or_update_from_mikan(payload)
+        return code, msg
+
     @classmethod
     def _normalize_item(cls, item: dict) -> dict:
         rss_url = str(item.get("rss_url") or "").strip()
@@ -141,16 +229,36 @@ class MikanManager:
             parsed = urlparse(rss_url)
             if parsed.scheme and parsed.netloc:
                 bangumi_url = f"{parsed.scheme}://{parsed.netloc}/Home/Bangumi/{bangumi_id}"
+
+        season_num = cls._safe_positive_int(item.get("season"), 1)
+        season_str = f"S{season_num:02d}"
+        poster = str(item.get("poster") or "").strip()
+        image = str(item.get("image") or "").strip() or poster
+        total_ep = cls._safe_nonneg_int(item.get("total_episodes"), 0)
+        dl_eps = list(item.get("downloaded_episodes") or [])
+
         return {
             "id": sub_id,
             "bangumi_id": bangumi_id,
             "subgroup_id": subgroup_id,
             "name": str(item.get("name") or "未命名番剧").strip(),
+            "raw_name": str(item.get("raw_name") or item.get("name") or "").strip(),
             "subgroup_name": str(item.get("subgroup_name") or "").strip(),
             "rss_url": rss_url,
             "bangumi_url": bangumi_url,
-            "poster": str(item.get("poster") or "").strip(),
-            "enabled": bool(item.get("enabled", False)),
+            "tmdbid": str(item.get("tmdbid") if item.get("tmdbid") is not None else "").strip(),
+            "year": str(item.get("year") if item.get("year") is not None else "").strip(),
+            "season": season_num,
+            "season_str": season_str,
+            "image": image,
+            "poster": poster,
+            "overview": str(item.get("overview") or "").strip(),
+            "total_episodes": total_ep,
+            "manual_total_episodes": cls._to_bool(item.get("manual_total_episodes", False)),
+            "tmdb_ep_check_count": cls._safe_nonneg_int(item.get("tmdb_ep_check_count"), 0),
+            "next_tmdb_ep_check_ts": cls._safe_nonneg_int(item.get("next_tmdb_ep_check_ts"), 0),
+            "auto_delete_on_complete": cls._to_bool(item.get("auto_delete_on_complete", True)),
+            "enabled": cls._to_bool(item.get("enabled", False)),
             "interval": cls._safe_interval(item.get("interval"), 120),
             "format_filter": str(item.get("format_filter") or "").strip().lower(),
             "quick_includes": list(item.get("quick_includes") or []),
@@ -162,11 +270,277 @@ class MikanManager:
             "proxy": item.get("proxy", None),
             "recognization": str(item.get("recognization") or "").strip().upper(),
             "downloaded_enclosures": list(item.get("downloaded_enclosures") or []),
-            "downloaded_episodes": list(item.get("downloaded_episodes") or []),
-            "download_count": int(item.get("download_count") or 0),
+            "downloaded_episodes": dl_eps,
+            "downloaded_ep_count": len(dl_eps),
+            "download_count": cls._safe_nonneg_int(item.get("download_count"), 0),
             "last_check": str(item.get("last_check") or ""),
             "created_at": str(item.get("created_at") or time.strftime("%Y-%m-%d %H:%M:%S")),
         }
+
+    # -------------------- TMDB 横版刮削与三段式总集数检查 --------------------
+
+    def _extract_rss_hints(self, rss_url: str, use_proxy: bool = False) -> dict:
+        """
+        从 Mikan RSS 提取频道番剧标题与最新一条真实种子名，辅助自动 TMDB 识别
+        """
+        hints = {"channel_title": "", "sample_torrent": "", "subgroup_name": ""}
+        if not rss_url:
+            return hints
+        defaults = self.get_default_settings()
+        target_url = self._resolve_rss_url(rss_url, defaults)
+        try:
+            articles = self.rsshelper.parse_rssxml(target_url, proxy=use_proxy) or []
+            if articles:
+                first_title = str(articles[0].get("title") or "").strip()
+                hints["sample_torrent"] = first_title
+                m_grp = re.match(r"^[\[【]([^\]】]{1,35})[\]】]", first_title)
+                if m_grp:
+                    hints["subgroup_name"] = m_grp.group(1).strip()
+        except Exception:
+            pass
+
+        if not hints["channel_title"]:
+            try:
+                proxies = Config().get_proxies() if use_proxy else None
+                res = RequestUtils(proxies=proxies, timeout=10).get_res(target_url)
+                if res and res.status_code == 200 and res.content:
+                    root = etree.fromstring(res.content)
+                    ch_titles = root.xpath("//channel/title/text()")
+                    if ch_titles:
+                        raw_ch = str(ch_titles[0]).strip()
+                        raw_ch = re.sub(r"^Mikan\s*Project\s*-\s*", "", raw_ch, flags=re.I).strip()
+                        hints["channel_title"] = raw_ch
+            except Exception:
+                pass
+        return hints
+
+    def _pick_season_and_episodes(self, tmdb_info: dict, hint_season=None, hint_title: str = "") -> tuple:
+        """
+        根据 TMDB 详情确定季号与该季当前总集数
+        """
+        season_num = None
+        if hint_season is not None and str(hint_season).strip() != "":
+            season_num = self._safe_positive_int(hint_season, 1)
+
+        if season_num is None and hint_title:
+            try:
+                m_meta = MetaInfo(title=hint_title, mtype=MediaType.TV)
+                if m_meta and m_meta.begin_season is not None and int(m_meta.begin_season) > 0:
+                    season_num = int(m_meta.begin_season)
+            except Exception:
+                pass
+
+        if season_num is None:
+            try:
+                seasons = self.media.get_tmdb_tv_seasons(tv_info=tmdb_info) or []
+                reg_seasons = [s for s in seasons if int(s.get("season_number") or 0) > 0]
+                if len(reg_seasons) == 1:
+                    season_num = int(reg_seasons[0].get("season_number") or 1)
+                elif len(reg_seasons) > 1:
+                    reg_seasons_sorted = sorted(reg_seasons, key=lambda x: int(x.get("season_number") or 0), reverse=True)
+                    season_num = int(reg_seasons_sorted[0].get("season_number") or 1)
+            except Exception:
+                pass
+
+        if not season_num:
+            season_num = 1
+
+        ep_count = 0
+        try:
+            cnt = self.media.get_tmdb_season_episodes_num(tv_info=tmdb_info, season=int(season_num))
+            if cnt and int(cnt) > 0:
+                ep_count = int(cnt)
+        except Exception:
+            pass
+
+        return int(season_num), int(ep_count)
+
+    @staticmethod
+    def _extract_images_from_mediainfo(media_info, tmdb_info: dict = None) -> tuple:
+        """
+        返回 (横版背景图 image, 竖版海报图 poster)，与「电视剧订阅」保持完全一致
+        """
+        horiz = ""
+        vert = ""
+        if media_info:
+            for attr_fn in ("get_message_image", "get_backdrop_image", "get_poster_image"):
+                fn = getattr(media_info, attr_fn, None)
+                if callable(fn):
+                    try:
+                        val = fn() or ""
+                        if val and not horiz:
+                            horiz = val
+                    except Exception:
+                        pass
+            fn_poster = getattr(media_info, "get_poster_image", None)
+            if callable(fn_poster):
+                try:
+                    vert = fn_poster() or ""
+                except Exception:
+                    pass
+
+        if isinstance(tmdb_info, dict):
+            if not horiz and tmdb_info.get("backdrop_path"):
+                try:
+                    horiz = Config().get_tmdbimage_url(tmdb_info.get("backdrop_path"), prefix="w500")
+                except Exception:
+                    pass
+            if not vert and tmdb_info.get("poster_path"):
+                try:
+                    vert = Config().get_tmdbimage_url(tmdb_info.get("poster_path"), prefix="w500")
+                except Exception:
+                    pass
+            if not horiz and vert:
+                horiz = vert
+
+        return str(horiz or "").strip(), str(vert or "").strip()
+
+    def scrape_tmdb_meta(
+        self,
+        name: str = "",
+        rss_url: str = "",
+        tmdbid: str = "",
+        season=None,
+        use_proxy: bool = False,
+    ) -> dict:
+        """
+        通过指定 TMDB 编号或自动识别（RSS 番剧名 / 种子名 -> AI+Tavily+TMDB）刮削横版剧照、中文名、年份与总集数
+        """
+        result = {
+            "matched": False,
+            "tmdbid": "",
+            "name": "",
+            "year": "",
+            "season": self._safe_positive_int(season, 1) if season else 1,
+            "total_episodes": 0,
+            "image": "",
+            "poster": "",
+            "overview": "",
+            "subgroup_hint": "",
+        }
+        clean_tmdbid = str(tmdbid if tmdbid is not None else "").strip()
+        media_info = None
+        tmdb_info = None
+        hint_title_for_season = name or ""
+
+        if clean_tmdbid and clean_tmdbid.isdigit():
+            try:
+                tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=clean_tmdbid)
+                if tmdb_info and tmdb_info.get("id"):
+                    media_info = MetaInfo(title=name or tmdb_info.get("name") or "", mtype=MediaType.TV)
+                    media_info.set_tmdb_info(tmdb_info)
+            except Exception as e:
+                ExceptionUtils.exception_traceback(e)
+        else:
+            candidates = []
+            if name and name != "未命名番剧":
+                candidates.append(name)
+            rss_hints = self._extract_rss_hints(rss_url, use_proxy=use_proxy) if rss_url else {}
+            if rss_hints.get("subgroup_name"):
+                result["subgroup_hint"] = rss_hints["subgroup_name"]
+            if rss_hints.get("channel_title") and rss_hints["channel_title"] not in candidates:
+                candidates.append(rss_hints["channel_title"])
+            if rss_hints.get("sample_torrent") and rss_hints["sample_torrent"] not in candidates:
+                candidates.append(rss_hints["sample_torrent"])
+
+            for cand in candidates:
+                try:
+                    mi = self.media.get_media_info(title=cand, mtype=MediaType.TV)
+                    if mi and getattr(mi, "tmdb_info", None) and mi.tmdb_info.get("id"):
+                        media_info = mi
+                        tmdb_info = mi.tmdb_info
+                        hint_title_for_season = cand
+                        break
+                except Exception as e:
+                    ExceptionUtils.exception_traceback(e)
+
+        if not tmdb_info or not tmdb_info.get("id"):
+            return result
+
+        explicit_season = season if (season is not None and str(season).strip() != "") else getattr(media_info, "begin_season", None)
+        sea_num, ep_cnt = self._pick_season_and_episodes(
+            tmdb_info=tmdb_info,
+            hint_season=explicit_season,
+            hint_title=hint_title_for_season,
+        )
+        horiz_img, vert_poster = self._extract_images_from_mediainfo(media_info, tmdb_info)
+        first_air = str(tmdb_info.get("first_air_date") or "")
+        year_str = str(getattr(media_info, "year", "") or (first_air[:4] if len(first_air) >= 4 else "")).strip()
+        tmdb_title = str(getattr(media_info, "title", "") or tmdb_info.get("name") or name or "").strip()
+        overview = str(getattr(media_info, "overview", "") or tmdb_info.get("overview") or "").strip()
+
+        result.update({
+            "matched": True,
+            "tmdbid": str(tmdb_info.get("id")),
+            "name": tmdb_title,
+            "year": year_str,
+            "season": sea_num,
+            "total_episodes": ep_cnt,
+            "image": horiz_img,
+            "poster": vert_poster,
+            "overview": overview,
+        })
+        return result
+
+    def maybe_refresh_tmdb_episodes(self, sub: dict, now_ts: int = None) -> bool:
+        """
+        新番动态集数检查：
+        订阅时算第 1 次，之后每隔 1 个星期（7 天）检查 1 次，最多再检查 2 次（累计满 3 次即永久停止）；
+        若用户手动修改过总集数（manual_total_episodes=True），则绝不再自动检查。
+        """
+        if not sub or sub.get("manual_total_episodes"):
+            return False
+        tmdbid = str(sub.get("tmdbid") or "").strip()
+        if not tmdbid or not tmdbid.isdigit():
+            return False
+        check_cnt = int(sub.get("tmdb_ep_check_count") or 0)
+        if check_cnt >= MAX_TMDB_EP_CHECKS:
+            return False
+        now = int(now_ts if now_ts is not None else time.time())
+        next_ts = int(sub.get("next_tmdb_ep_check_ts") or 0)
+        if next_ts > 0 and now < next_ts:
+            return False
+
+        try:
+            tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdbid)
+            if not tmdb_info or not tmdb_info.get("id"):
+                return False
+            sea_num = self._safe_positive_int(sub.get("season"), 1)
+            new_ep = self.media.get_tmdb_season_episodes_num(tv_info=tmdb_info, season=sea_num)
+            if new_ep and int(new_ep) > 0:
+                sub["total_episodes"] = int(new_ep)
+            if not sub.get("image"):
+                horiz, vert = self._extract_images_from_mediainfo(None, tmdb_info)
+                if horiz:
+                    sub["image"] = horiz
+                if vert and not sub.get("poster"):
+                    sub["poster"] = vert
+            new_cnt = check_cnt + 1
+            sub["tmdb_ep_check_count"] = new_cnt
+            sub["next_tmdb_ep_check_ts"] = (now + WEEK_SECONDS) if new_cnt < MAX_TMDB_EP_CHECKS else 0
+            if log:
+                log.info(
+                    f"【Mikan】周常刷新 TMDB 总集数（第 {new_cnt}/{MAX_TMDB_EP_CHECKS} 次）："
+                    f"《{sub.get('name')}》S{sea_num:02d} -> 共 {sub.get('total_episodes')} 集"
+                )
+            return True
+        except Exception as e:
+            ExceptionUtils.exception_traceback(e)
+            return False
+
+    def refresh_due_tmdb_episodes_all(self, now_ts: int = None) -> int:
+        updated_cnt = 0
+        with _mikan_lock:
+            subs = self.get_subscriptions()
+            changed = False
+            for idx, s in enumerate(subs):
+                if self.maybe_refresh_tmdb_episodes(s, now_ts=now_ts):
+                    subs[idx] = self._normalize_item(s)
+                    changed = True
+                    updated_cnt += 1
+            if changed:
+                self._save_subscriptions(subs)
+        return updated_cnt
 
     # -------------------- 油猴一键订阅与手动增删改 --------------------
 
@@ -186,9 +560,6 @@ class MikanManager:
             return "", ""
 
     def fetch_mikan_page_meta(self, rss_url: str, use_proxy: bool = False) -> dict:
-        """
-        当手动只填了 RSS 链接而未提供海报/标题时，尝试从 RSS 标题或蜜柑详情页补全番剧名与海报
-        """
         meta = {"name": "", "subgroup_name": "", "poster": "", "bangumi_url": ""}
         if not rss_url:
             return meta
@@ -220,34 +591,62 @@ class MikanManager:
     def add_or_update_from_mikan(self, payload: dict) -> tuple:
         """
         供油猴脚本或手动新增调用：
-        若同一个 bangumi_id 已存在，则更新其字幕组与 RSS 链接（保留原有过滤配置与已下载集数去重记录）
+        自动通过 RSS 剧名/种子名执行第 1 次 TMDB 识别刮削，获取横版海报、年份、季号与本季总集数；
+        若同一个 bangumi_id 已存在，则更新其字幕组与 RSS 链接并保留过滤与已下记录。
         """
         rss_url = str(payload.get("rss_url") or "").strip()
         if not rss_url:
             return 1, "RSS 链接不能为空", None
 
         defaults = self.get_default_settings()
+        use_proxy = defaults.get("proxy", False)
         bg_id, sg_id = self.parse_mikan_ids(rss_url)
         bangumi_id = str(payload.get("bangumi_id") or bg_id or "").strip()
         subgroup_id = str(payload.get("subgroup_id") or sg_id or "").strip()
-        name = str(payload.get("name") or "").strip()
+        raw_name = str(payload.get("name") or "").strip()
         subgroup_name = str(payload.get("subgroup_name") or "").strip()
-        poster = str(payload.get("poster") or "").strip()
+        mikan_poster = str(payload.get("poster") or "").strip()
         bangumi_url = str(payload.get("bangumi_url") or "").strip()
+        explicit_tmdbid = str(payload.get("tmdbid") if payload.get("tmdbid") is not None else "").strip()
+        explicit_season = payload.get("season")
 
-        if poster and poster.startswith("/"):
+        if mikan_poster and mikan_poster.startswith("/"):
             parsed = urlparse(rss_url)
             if parsed.scheme and parsed.netloc:
-                poster = f"{parsed.scheme}://{parsed.netloc}{poster}"
+                mikan_poster = f"{parsed.scheme}://{parsed.netloc}{mikan_poster}"
 
-        if not name or not poster:
-            fetched = self.fetch_mikan_page_meta(rss_url, use_proxy=defaults.get("proxy", False))
-            if not name:
-                name = fetched.get("name") or "未命名番剧"
-            if not poster:
-                poster = fetched.get("poster") or ""
+        if not raw_name or not mikan_poster:
+            fetched = self.fetch_mikan_page_meta(rss_url, use_proxy=use_proxy)
+            if not raw_name:
+                raw_name = fetched.get("name") or ""
+            if not mikan_poster:
+                mikan_poster = fetched.get("poster") or ""
             if not bangumi_url:
                 bangumi_url = fetched.get("bangumi_url") or ""
+
+        # 检查是否已存在同 bangumi_id 或同 rss_url 订阅
+        existing_sub = None
+        for s in self.get_subscriptions():
+            if (bangumi_id and s.get("bangumi_id") == bangumi_id) or s.get("rss_url") == rss_url:
+                existing_sub = s
+                break
+
+        now_ts = int(time.time())
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+
+        # 仅对新订阅或之前尚未识别到 TMDB 的订阅执行第 1 次 TMDB 刮削
+        scraped = {"matched": False}
+        if not existing_sub or not existing_sub.get("tmdbid") or explicit_tmdbid:
+            scraped = self.scrape_tmdb_meta(
+                name=raw_name,
+                rss_url=rss_url,
+                tmdbid=explicit_tmdbid,
+                season=explicit_season,
+                use_proxy=use_proxy,
+            )
+
+        if not subgroup_name and scraped.get("subgroup_hint"):
+            subgroup_name = scraped["subgroup_hint"]
 
         with _mikan_lock:
             subs = self.get_subscriptions()
@@ -263,7 +662,6 @@ class MikanManager:
                         existing_idx = idx
                         break
 
-            now_str = time.strftime("%Y-%m-%d %H:%M:%S")
             if existing_idx is not None:
                 target = subs[existing_idx]
                 target["rss_url"] = rss_url
@@ -271,14 +669,29 @@ class MikanManager:
                     target["bangumi_id"] = bangumi_id
                 if subgroup_id:
                     target["subgroup_id"] = subgroup_id
-                if name and name != "未命名番剧":
-                    target["name"] = name
                 if subgroup_name:
                     target["subgroup_name"] = subgroup_name
-                if poster:
-                    target["poster"] = poster
                 if bangumi_url:
                     target["bangumi_url"] = bangumi_url
+                if scraped.get("matched"):
+                    target["tmdbid"] = scraped["tmdbid"]
+                    target["name"] = scraped["name"] or target["name"]
+                    target["year"] = scraped["year"]
+                    target["season"] = scraped["season"]
+                    target["image"] = scraped["image"] or mikan_poster or target.get("image") or ""
+                    target["poster"] = scraped["poster"] or mikan_poster or target.get("poster") or ""
+                    target["overview"] = scraped["overview"]
+                    if not target.get("manual_total_episodes"):
+                        target["total_episodes"] = scraped["total_episodes"]
+                        target["tmdb_ep_check_count"] = 1
+                        target["next_tmdb_ep_check_ts"] = now_ts + WEEK_SECONDS
+                else:
+                    if raw_name and target.get("name") == "未命名番剧":
+                        target["name"] = raw_name
+                    if mikan_poster and not target.get("image"):
+                        target["image"] = mikan_poster
+                        target["poster"] = mikan_poster
+
                 subs[existing_idx] = self._normalize_item(target)
                 saved_item = subs[existing_idx]
                 action_msg = f"已更新订阅：《{saved_item['name']}》"
@@ -288,16 +701,58 @@ class MikanManager:
                     if "enabled" in payload and payload["enabled"] is not None
                     else bool(defaults.get("default_enable_download", False))
                 )
+                manual_ep = payload.get("total_episodes")
+                has_manual_ep = manual_ep is not None and str(manual_ep).strip() != ""
+
+                if scraped.get("matched"):
+                    final_name = scraped["name"] or raw_name or "未命名番剧"
+                    final_tmdbid = scraped["tmdbid"]
+                    final_year = scraped["year"]
+                    final_season = scraped["season"]
+                    final_total_ep = self._safe_nonneg_int(manual_ep, 0) if has_manual_ep else scraped["total_episodes"]
+                    final_image = scraped["image"] or str(payload.get("image") or "") or mikan_poster
+                    final_poster = scraped["poster"] or mikan_poster or final_image
+                    final_overview = scraped["overview"]
+                    ep_check_cnt = 0 if has_manual_ep else 1
+                    next_check_ts = 0 if has_manual_ep else (now_ts + WEEK_SECONDS)
+                else:
+                    final_name = raw_name or "未命名番剧"
+                    final_tmdbid = explicit_tmdbid
+                    final_year = ""
+                    final_season = self._safe_positive_int(explicit_season, 1)
+                    final_total_ep = self._safe_nonneg_int(manual_ep, 0) if has_manual_ep else 0
+                    final_image = str(payload.get("image") or "") or mikan_poster
+                    final_poster = mikan_poster or final_image
+                    final_overview = ""
+                    ep_check_cnt = 0
+                    next_check_ts = 0
+
                 new_item = self._normalize_item({
                     "bangumi_id": bangumi_id,
                     "subgroup_id": subgroup_id,
-                    "name": name,
+                    "name": final_name,
+                    "raw_name": raw_name or final_name,
                     "subgroup_name": subgroup_name,
                     "rss_url": rss_url,
                     "bangumi_url": bangumi_url,
-                    "poster": poster,
+                    "tmdbid": final_tmdbid,
+                    "year": final_year,
+                    "season": final_season,
+                    "image": final_image,
+                    "poster": final_poster,
+                    "overview": final_overview,
+                    "total_episodes": final_total_ep,
+                    "manual_total_episodes": has_manual_ep,
+                    "tmdb_ep_check_count": ep_check_cnt,
+                    "next_tmdb_ep_check_ts": next_check_ts,
+                    "auto_delete_on_complete": defaults.get("auto_complete_delete", True),
                     "enabled": enabled_init,
-                    "interval": defaults.get("default_interval", 120),
+                    "interval": 120,
+                    "format_filter": payload.get("format_filter") or "",
+                    "quick_includes": payload.get("quick_includes") or [],
+                    "quick_excludes": payload.get("quick_excludes") or [],
+                    "custom_include": payload.get("custom_include") or "",
+                    "custom_exclude": payload.get("custom_exclude") or "",
                     "created_at": now_str,
                 })
                 subs.insert(0, new_item)
@@ -308,12 +763,45 @@ class MikanManager:
 
         self.reload_scheduler()
         if saved_item.get("enabled"):
-            # 若默认开启下载，后台异步或立即检查一次
             try:
                 self.check_one(saved_item["id"])
             except Exception as e:
                 ExceptionUtils.exception_traceback(e)
         return 0, action_msg, saved_item
+
+    def rescrape_subscription_tmdb(self, sub_id: str, tmdbid: str, season=None) -> tuple:
+        """
+        用户在编辑弹窗输入新的 TMDB 编号并点击「拉取 TMDB 信息」时即时返回刮削结果（也支持保存时自动触发）
+        """
+        clean_id = str(tmdbid or "").strip()
+        if not clean_id or not clean_id.isdigit():
+            return 1, "请输入纯数字 TMDB 编号", None
+        scraped = self.scrape_tmdb_meta(tmdbid=clean_id, season=season)
+        if not scraped.get("matched"):
+            return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
+
+        if sub_id:
+            with _mikan_lock:
+                subs = self.get_subscriptions()
+                for idx, s in enumerate(subs):
+                    if s.get("id") == sub_id:
+                        s["tmdbid"] = scraped["tmdbid"]
+                        s["name"] = scraped["name"] or s["name"]
+                        s["year"] = scraped["year"]
+                        s["season"] = scraped["season"]
+                        if scraped["image"]:
+                            s["image"] = scraped["image"]
+                        if scraped["poster"]:
+                            s["poster"] = scraped["poster"]
+                        s["overview"] = scraped["overview"]
+                        s["total_episodes"] = scraped["total_episodes"]
+                        s["manual_total_episodes"] = False
+                        s["tmdb_ep_check_count"] = 1
+                        s["next_tmdb_ep_check_ts"] = int(time.time()) + WEEK_SECONDS
+                        subs[idx] = self._normalize_item(s)
+                        self._save_subscriptions(subs)
+                        return 0, f"已从 TMDB 更新：《{subs[idx]['name']}》", subs[idx]
+        return 0, f"已获取 TMDB 信息：《{scraped['name']}》", scraped
 
     def update_subscription(self, data: dict) -> tuple:
         sub_id = str(data.get("id") or "").strip()
@@ -331,10 +819,60 @@ class MikanManager:
                 return 1, "未找到该 Mikan 订阅", None
 
             cur = subs[target_idx]
-            for str_field in ("name", "subgroup_name", "rss_url", "poster", "bangumi_url",
-                              "custom_include", "custom_exclude", "download_setting", "save_path"):
+            old_tmdbid = str(cur.get("tmdbid") or "").strip()
+            old_season = int(cur.get("season") or 1)
+            old_total_ep = int(cur.get("total_episodes") or 0)
+
+            for str_field in (
+                "name",
+                "subgroup_name",
+                "rss_url",
+                "poster",
+                "image",
+                "bangumi_url",
+                "custom_include",
+                "custom_exclude",
+                "download_setting",
+                "save_path",
+            ):
                 if str_field in data and data[str_field] is not None:
                     cur[str_field] = str(data[str_field]).strip()
+
+            new_tmdbid = str(data.get("tmdbid") if "tmdbid" in data and data.get("tmdbid") is not None else old_tmdbid).strip()
+            new_season = self._safe_positive_int(data.get("season"), old_season) if "season" in data else old_season
+            cur["tmdbid"] = new_tmdbid
+            cur["season"] = new_season
+
+            # 判断用户是否手动修改了总集数
+            user_changed_total_ep = False
+            if "total_episodes" in data and data.get("total_episodes") is not None and str(data.get("total_episodes")).strip() != "":
+                submitted_ep = self._safe_nonneg_int(data.get("total_episodes"), old_total_ep)
+                if submitted_ep != old_total_ep or self._to_bool(data.get("manual_total_episodes", False)):
+                    cur["total_episodes"] = submitted_ep
+                    cur["manual_total_episodes"] = True
+                    cur["next_tmdb_ep_check_ts"] = 0
+                    user_changed_total_ep = True
+
+            # 若用户修改了 TMDB 编号或季号，自动重新拉取 TMDB 横版海报、剧名与集数
+            if new_tmdbid and new_tmdbid.isdigit() and (new_tmdbid != old_tmdbid or new_season != old_season):
+                scraped = self.scrape_tmdb_meta(tmdbid=new_tmdbid, season=new_season)
+                if scraped.get("matched"):
+                    # 若用户未同时手改标题，则同步更新为 TMDB 正确片名
+                    if new_tmdbid != old_tmdbid:
+                        cur["name"] = scraped["name"] or cur["name"]
+                    cur["year"] = scraped["year"]
+                    cur["season"] = scraped["season"]
+                    if scraped["image"]:
+                        cur["image"] = scraped["image"]
+                    if scraped["poster"]:
+                        cur["poster"] = scraped["poster"]
+                    cur["overview"] = scraped["overview"]
+                    if not user_changed_total_ep:
+                        cur["total_episodes"] = scraped["total_episodes"]
+                        cur["manual_total_episodes"] = False
+                        cur["tmdb_ep_check_count"] = 1
+                        cur["next_tmdb_ep_check_ts"] = int(time.time()) + WEEK_SECONDS
+
             if "format_filter" in data:
                 fmt = str(data.get("format_filter") or "").strip().lower()
                 cur["format_filter"] = fmt if fmt in ("mkv", "mp4") else ""
@@ -350,7 +888,9 @@ class MikanManager:
                 cur["quick_excludes"] = list(qe)
             if "enabled" in data:
                 cur["enabled"] = self._to_bool(data.get("enabled"))
-            if "interval" in data:
+            if "auto_delete_on_complete" in data:
+                cur["auto_delete_on_complete"] = self._to_bool(data.get("auto_delete_on_complete"))
+            if "interval" in data and data.get("interval") is not None:
                 cur["interval"] = self._safe_interval(data.get("interval"), 120)
             if "proxy" in data:
                 p_val = data.get("proxy")
@@ -371,6 +911,11 @@ class MikanManager:
             subs[target_idx] = self._normalize_item(cur)
             saved = subs[target_idx]
             self._save_subscriptions(subs)
+
+        # 若用户在弹窗将总集数改小且当前已下集数已满足完结条件，自动归档
+        if self._check_and_archive_if_completed(saved["id"]):
+            self.reload_scheduler()
+            return 0, f"《{saved['name']}》已达到总集数，自动完成并移入订阅历史", saved
 
         self.reload_scheduler()
         return 0, "保存成功", saved
@@ -415,25 +960,98 @@ class MikanManager:
             return 0, f"执行完成，本次共推送下载 {total_dl} 个种子"
         return 1, f"未知操作：{action}"
 
+    # -------------------- 完结归档至 Mikan 订阅历史 --------------------
+
+    @classmethod
+    def _should_auto_complete(cls, sub: dict, default_auto_complete: bool = True) -> bool:
+        if not sub or not sub.get("enabled"):
+            return False
+        if not sub.get("auto_delete_on_complete", default_auto_complete):
+            return False
+        total_ep = int(sub.get("total_episodes") or 0)
+        if total_ep <= 0:
+            return False
+        dl_ep_cnt = len(sub.get("downloaded_episodes") or [])
+        if dl_ep_cnt < total_ep:
+            return False
+        # 防开播首周误删保护：若非手动修改，且 TMDB 当前仅建了 1~2 集占位且尚未完成 3 次集数检查，暂不判完结
+        if not sub.get("manual_total_episodes") and total_ep < 3 and int(sub.get("tmdb_ep_check_count") or 0) < MAX_TMDB_EP_CHECKS:
+            return False
+        return True
+
+    def _check_and_archive_if_completed(self, sub_id: str) -> bool:
+        defaults = self.get_default_settings()
+        default_auto = defaults.get("auto_complete_delete", True)
+        with _mikan_lock:
+            subs = self.get_subscriptions()
+            target_idx = None
+            for idx, s in enumerate(subs):
+                if s.get("id") == sub_id:
+                    target_idx = idx
+                    break
+            if target_idx is None:
+                return False
+            sub = subs[target_idx]
+            if not self._should_auto_complete(sub, default_auto_complete=default_auto):
+                return False
+
+            hist = self.get_history()
+            hist_entry = {
+                "id": f"mh_{uuid.uuid4().hex[:10]}",
+                "sub_id": sub.get("id"),
+                "bangumi_id": sub.get("bangumi_id") or "",
+                "subgroup_id": sub.get("subgroup_id") or "",
+                "name": sub.get("name") or "",
+                "year": sub.get("year") or "",
+                "season": sub.get("season_str") or f"S{int(sub.get('season') or 1):02d}",
+                "season_num": int(sub.get("season") or 1),
+                "tmdbid": sub.get("tmdbid") or "",
+                "subgroup_name": sub.get("subgroup_name") or "",
+                "rss_url": sub.get("rss_url") or "",
+                "bangumi_url": sub.get("bangumi_url") or "",
+                "image": sub.get("image") or sub.get("poster") or "",
+                "poster": sub.get("poster") or sub.get("image") or "",
+                "overview": sub.get("overview") or "",
+                "total_episodes": int(sub.get("total_episodes") or 0),
+                "downloaded_count": len(sub.get("downloaded_episodes") or []),
+                "format_filter": sub.get("format_filter") or "",
+                "quick_includes": sub.get("quick_includes") or [],
+                "quick_excludes": sub.get("quick_excludes") or [],
+                "custom_include": sub.get("custom_include") or "",
+                "custom_exclude": sub.get("custom_exclude") or "",
+                "finish_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            hist.insert(0, hist_entry)
+            self._save_history(hist[:500])
+            subs.pop(target_idx)
+            self._save_subscriptions(subs)
+
+        if log:
+            log.info(
+                f"【Mikan】《{sub.get('name')}》{sub.get('season_str', '')} 已下满 {sub.get('total_episodes')} 集，"
+                "自动归档至订阅历史并移除订阅"
+            )
+        return True
+
     # -------------------- 过滤匹配与同集去重逻辑 --------------------
 
     @classmethod
-    def extract_episode_key(cls, title: str) -> str:
+    def extract_episode_key(cls, title: str, default_season: int = 1) -> str:
         """
         从种子标题中提取统一的季集唯一键（如 S01E09），用于保证同一张订阅卡绝不重复下载同一集
         """
         if not title:
             return ""
+        def_sea = cls._safe_positive_int(default_season, 1)
         try:
             meta = MetaInfo(title=title)
             if meta and meta.begin_episode is not None:
-                sea = meta.begin_season if meta.begin_season is not None else 1
+                sea = meta.begin_season if meta.begin_season is not None else def_sea
                 if meta.end_episode and meta.end_episode != meta.begin_episode:
                     return f"S{int(sea):02d}E{int(meta.begin_episode):02d}-E{int(meta.end_episode):02d}"
                 return f"S{int(sea):02d}E{int(meta.begin_episode):02d}"
         except Exception:
             pass
-        # 正则兜底：匹配常见的 S01E09、[09]/[09v2]、【09】、- 09/- 09v2、第09话、EP09
         m_se = re.search(r"\bS(\d{1,2})E(\d{1,3})(?:v\d+)?\b", title, re.I)
         if m_se:
             return f"S{int(m_se.group(1)):02d}E{int(m_se.group(2)):02d}"
@@ -447,7 +1065,7 @@ class MikanManager:
         )
         if m:
             ep = next(g for g in m.groups() if g is not None)
-            return f"S01E{int(ep):02d}"
+            return f"S{int(def_sea):02d}E{int(ep):02d}"
         return ""
 
     @classmethod
@@ -461,10 +1079,6 @@ class MikanManager:
         custom_include: str = "",
         custom_exclude: str = "",
     ) -> tuple:
-        """
-        判断单个种子是否通过 Mikan 过滤条件
-        :return: (matched: bool, reason: str)
-        """
         text = f"{title or ''} {enclosure or ''}".strip()
         title_only = title or ""
         fmt = (format_filter or "").strip().lower()
@@ -488,7 +1102,7 @@ class MikanManager:
                 continue
             if key == "no_cht_only":
                 has_cht = bool(re.search(r"繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b", title_only, re.I))
-                has_chs = bool(re.search(r"简体|简中|简日|简繁|\bCHS\b|\bGB\b|\bJPSC\b", title_only, re.I))
+                has_chs = bool(re.search(r"简体|简中|简日|简繁|简日繁|简繁日|三语|\bCHS\b|\bGB\b|\bJPSC\b", title_only, re.I))
                 if has_cht and not has_chs:
                     return False, "排除纯繁体"
             elif re.search(preset["pattern"], text, re.I):
@@ -535,11 +1149,13 @@ class MikanManager:
             use_proxy = defaults.get("proxy", False) if sub_proxy is None else bool(sub_proxy)
             dl_enclosures = set(sub_or_url.get("downloaded_enclosures") or [])
             dl_episodes = set(sub_or_url.get("downloaded_episodes") or [])
+            def_season = self._safe_positive_int(sub_or_url.get("season"), 1)
         else:
             raw_url = str(sub_or_url or "").strip()
             use_proxy = defaults.get("proxy", False) if proxy_override is None else bool(proxy_override)
             dl_enclosures = set()
             dl_episodes = set()
+            def_season = 1
 
         target_url = self._resolve_rss_url(raw_url, defaults)
         if not target_url:
@@ -552,7 +1168,7 @@ class MikanManager:
             enclosure = (art.get("enclosure") or "").strip()
             if not title:
                 continue
-            ep_key = self.extract_episode_key(title)
+            ep_key = self.extract_episode_key(title, default_season=def_season)
             size_bytes = art.get("size") or 0
             size_str = StringUtils.str_filesize(size_bytes) if size_bytes else ""
             already_dl = bool(
@@ -575,38 +1191,56 @@ class MikanManager:
     def reload_scheduler(self):
         self.stop_service()
         defaults = self.get_default_settings()
-        subs = [s for s in self.get_subscriptions() if s.get("enabled") and s.get("rss_url")]
-        if not subs:
+        all_subs = self.get_subscriptions()
+        enabled_subs = [s for s in all_subs if s.get("enabled") and s.get("rss_url")]
+        pending_ep_refresh = [
+            s for s in all_subs
+            if not s.get("manual_total_episodes")
+            and s.get("tmdbid")
+            and int(s.get("tmdb_ep_check_count") or 0) < MAX_TMDB_EP_CHECKS
+        ]
+        if not enabled_subs and not pending_ep_refresh:
             return
 
         self._scheduler = BackgroundScheduler(
             timezone=Config().get_timezone(),
             executors={"default": ThreadPoolExecutor(3)},
         )
-        if defaults.get("global_interval_enable", True):
-            g_min = self._safe_interval(defaults.get("global_interval"), 120)
-            self._scheduler.add_job(
-                func=self.check_all_enabled,
-                trigger="interval",
-                minutes=g_min,
-                id="mikan_global_check",
-                replace_existing=True,
-            )
-            if log:
-                log.info(f"【Mikan】全局定时检查服务已启动（每 {g_min} 分钟，共 {len(subs)} 个启用订阅）")
-        else:
-            for sub in subs:
-                s_min = self._safe_interval(sub.get("interval") or defaults.get("default_interval"), 120)
+        if enabled_subs:
+            if defaults.get("global_interval_enable", True):
+                g_min = self._safe_interval(defaults.get("global_interval"), 120)
                 self._scheduler.add_job(
-                    func=self.check_one,
-                    args=[sub["id"]],
+                    func=self.check_all_enabled,
                     trigger="interval",
-                    minutes=s_min,
-                    id=f"mikan_sub_{sub['id']}",
+                    minutes=g_min,
+                    id="mikan_global_check",
                     replace_existing=True,
                 )
-            if log:
-                log.info(f"【Mikan】独立间隔定时检查服务已启动（共 {len(subs)} 个启用订阅）")
+                if log:
+                    log.info(f"【Mikan】全局定时检查服务已启动（每 {g_min} 分钟，共 {len(enabled_subs)} 个订阅和下载任务）")
+            else:
+                for sub in enabled_subs:
+                    s_min = self._safe_interval(sub.get("interval"), 120)
+                    self._scheduler.add_job(
+                        func=self.check_one,
+                        args=[sub["id"]],
+                        trigger="interval",
+                        minutes=s_min,
+                        id=f"mikan_sub_{sub['id']}",
+                        replace_existing=True,
+                    )
+                if log:
+                    log.info(f"【Mikan】独立间隔定时检查服务已启动（共 {len(enabled_subs)} 个订阅和下载任务）")
+
+        if pending_ep_refresh:
+            self._scheduler.add_job(
+                func=self.refresh_due_tmdb_episodes_all,
+                trigger="interval",
+                hours=12,
+                id="mikan_weekly_ep_refresh",
+                replace_existing=True,
+            )
+
         self._scheduler.start()
 
     def stop_service(self):
@@ -619,6 +1253,7 @@ class MikanManager:
             ExceptionUtils.exception_traceback(e)
 
     def check_all_enabled(self):
+        self.refresh_due_tmdb_episodes_all()
         subs = [s for s in self.get_subscriptions() if s.get("enabled") and s.get("rss_url")]
         total_dl = 0
         for s in subs:
@@ -628,8 +1263,8 @@ class MikanManager:
 
     def check_one(self, sub_id: str) -> tuple:
         """
-        检查单个 Mikan 订阅并将通过过滤且未下载过的集数推送给下载器
-        :return: (code, downloaded_count, msg)
+        检查单个 Mikan 订阅并将通过过滤且未下载过的集数推送给下载器；
+        若已达总集数则自动归档至 Mikan 订阅历史并移除卡片。
         """
         sub = self.get_subscription(sub_id)
         if not sub:
@@ -637,11 +1272,22 @@ class MikanManager:
         if not sub.get("rss_url"):
             return 1, 0, "未配置 RSS 链接"
 
+        # 先检查是否到了第 2 / 第 3 次周常总集数刷新时间
+        with _mikan_lock:
+            subs_now = self.get_subscriptions()
+            for idx, s in enumerate(subs_now):
+                if s.get("id") == sub_id and self.maybe_refresh_tmdb_episodes(s):
+                    subs_now[idx] = self._normalize_item(s)
+                    sub = subs_now[idx]
+                    self._save_subscriptions(subs_now)
+                    break
+
         defaults = self.get_default_settings()
         use_proxy = defaults.get("proxy", False) if sub.get("proxy") is None else bool(sub.get("proxy"))
         dl_setting = sub.get("download_setting") or defaults.get("download_setting") or ""
         save_path = sub.get("save_path") or defaults.get("save_path") or ""
         recog = sub.get("recognization") or defaults.get("recognization") or "Y"
+        def_season = self._safe_positive_int(sub.get("season"), 1)
 
         rss_items = self.fetch_rss_items(sub)
         now_str = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -676,15 +1322,24 @@ class MikanManager:
                 continue
 
             try:
+                media_info = None
                 if recog == "Y":
-                    media_info = self.media.get_media_info(title=title, mtype=MediaType.TV)
-                    if not media_info or not media_info.tmdb_info:
-                        media_info = MetaInfo(title=title, mtype=MediaType.TV)
+                    if sub.get("tmdbid") and str(sub.get("tmdbid")).isdigit():
+                        tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=str(sub.get("tmdbid")))
+                        if tmdb_info and tmdb_info.get("id"):
+                            media_info = MetaInfo(title=title, mtype=MediaType.TV)
+                            media_info.set_tmdb_info(tmdb_info)
+                            if media_info.begin_season is None:
+                                media_info.begin_season = def_season
+                    if not media_info:
+                        media_info = self.media.get_media_info(title=title, mtype=MediaType.TV)
+                        if not media_info or not getattr(media_info, "tmdb_info", None):
+                            media_info = MetaInfo(title=title, mtype=MediaType.TV)
                 else:
                     media_info = MetaInfo(title=title, mtype=MediaType.TV)
 
                 if not ep_key and media_info and media_info.begin_episode is not None:
-                    sea = media_info.begin_season if media_info.begin_season is not None else 1
+                    sea = media_info.begin_season if media_info.begin_season is not None else def_season
                     ep_key = f"S{int(sea):02d}E{int(media_info.begin_episode):02d}"
                     if ep_key in dl_episodes or ep_key in batch_episodes:
                         continue
@@ -722,14 +1377,20 @@ class MikanManager:
 
         with _mikan_lock:
             subs = self.get_subscriptions()
-            for s in subs:
+            for idx, s in enumerate(subs):
                 if s.get("id") == sub_id:
                     s["downloaded_enclosures"] = list(dl_enclosures)[-500:]
                     s["downloaded_episodes"] = sorted(dl_episodes)
                     s["download_count"] = int(s.get("download_count") or 0) + downloaded_now
                     s["last_check"] = now_str
+                    subs[idx] = self._normalize_item(s)
                     break
             self._save_subscriptions(subs)
+
+        completed = self._check_and_archive_if_completed(sub_id)
+        if completed:
+            self.reload_scheduler()
+            return 0, downloaded_now, f"检查完成，新增下载 {downloaded_now} 集，已满集自动归档至订阅历史"
 
         return 0, downloaded_now, f"检查完成，新增下载 {downloaded_now} 集"
 
@@ -745,13 +1406,13 @@ class MikanManager:
     # -------------------- 油猴脚本生成器 --------------------
 
     @staticmethod
-    def build_userscript(server_url: str, api_key: str) -> str:
-        base_url = (server_url or "").strip().rstrip("/")
-        key_str = (api_key or "").strip()
+    def build_userscript(server_url, api_key) -> str:
+        base_url = str(server_url if server_url is not None else "").strip().rstrip("/")
+        key_str = str(api_key if api_key is not None else "").strip()
         return f"""// ==UserScript==
 // @name         NAStool - Mikan 蜜柑一键订阅助手
 // @namespace    https://github.com/feimao999/nas-tools-new
-// @version      1.0.0
+// @version      1.1.0
 // @description  在蜜柑计划（mikanani.me / mikanime.tv）每个字幕组旁添加 [+ NAStool] 按钮，一键发送字幕组 RSS 到 NAStool Mikan 订阅
 // @match        https://mikanani.me/*
 // @match        https://*.mikanani.me/*
@@ -909,7 +1570,7 @@ class MikanManager:
           url: `${{NASTOOL_URL}}/api/v1/mikan/subscribe?apikey=${{encodeURIComponent(NASTOOL_API_KEY)}}`,
           headers: {{ 'Content-Type': 'application/json' }},
           data: JSON.stringify(payload),
-          timeout: 15000,
+          timeout: 25000,
           onload: function (res) {{
             btn.style.opacity = '1';
             try {{
@@ -965,5 +1626,21 @@ class MikanManager:
         try:
             n = int(float(str(val).strip()))
             return max(5, n) if n > 0 else default
+        except Exception:
+            return default
+
+    @staticmethod
+    def _safe_positive_int(val, default=1) -> int:
+        try:
+            n = int(float(str(val).replace("S", "").replace("s", "").strip()))
+            return n if n > 0 else default
+        except Exception:
+            return default
+
+    @staticmethod
+    def _safe_nonneg_int(val, default=0) -> int:
+        try:
+            n = int(float(str(val).strip()))
+            return n if n >= 0 else default
         except Exception:
             return default

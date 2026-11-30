@@ -3,10 +3,6 @@
 <style>
   .mikan-card {
     position: relative;
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-  }
-  .mikan-card:hover {
-    transform: translateY(-2px);
   }
   .mikan-card-check {
     position: absolute;
@@ -17,26 +13,6 @@
     border-radius: 6px;
     padding: 4px 6px;
     line-height: 1;
-  }
-  .mikan-card-status {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 5;
-  }
-  .mikan-poster-box {
-    width: 100%;
-    aspect-ratio: 3 / 4;
-    background: var(--tblr-bg-surface-secondary);
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .mikan-poster-box img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .mikan-preview-list {
     max-height: 300px;
@@ -52,47 +28,69 @@
 
 <div class="container-xl">
   <div class="page-header d-print-none">
-    <div class="row align-items-center g-2">
+    <div class="row align-items-center">
       <div class="col">
         <h2 class="page-title">
           Mikan 订阅
         </h2>
-        <div class="text-muted small mt-1">
-          {% if DefaultSetting.global_interval_enable %}
-            全局检查间隔：每 <strong>{{ DefaultSetting.global_interval }}</strong> 分钟
-          {% else %}
-            检查模式：按单订阅各自间隔运行（默认 {{ DefaultSetting.default_interval }} 分钟）
-          {% endif %}
-          · 新订阅默认下载：<strong>{{ '开启' if DefaultSetting.default_enable_download else '关闭' }}</strong>
-        </div>
       </div>
       <div class="col-auto ms-auto d-print-none">
         <div class="btn-list">
+          <a href="javascript:open_mikan_add_modal()" class="btn btn-primary d-none d-sm-inline-block">
+            {{ SVG.plus() }}
+            新增订阅
+          </a>
+          <a href="javascript:open_mikan_add_modal()" class="btn btn-primary d-sm-none btn-icon" title="新增订阅">
+            {{ SVG.plus() }}
+          </a>
           {% if Count > 0 %}
-          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="mikan_select_all()">
+          <a href="javascript:mikan_select_all()" class="btn d-none d-md-inline-block">
+            {{ SVG.checkbox() }}
             全选/反选
-          </button>
-          <button type="button" class="btn btn-success btn-sm" onclick="mikan_batch_action('enable')">
-            批量开启下载
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="mikan_batch_action('disable')">
-            批量关闭下载
-          </button>
-          <button type="button" class="btn btn-azure btn-sm" onclick="mikan_batch_action('run')">
-            批量立即检查
-          </button>
-          <button type="button" class="btn btn-outline-danger btn-sm" onclick="mikan_batch_action('delete')">
+          </a>
+          <a href="javascript:mikan_batch_action('enable')" class="btn btn-success d-none d-sm-inline-block">
+            {{ SVG.player_play() }}
+            订阅和下载
+          </a>
+          <a href="javascript:mikan_batch_action('enable')" class="btn btn-success d-sm-none btn-icon" title="批量设为订阅和下载">
+            {{ SVG.player_play() }}
+          </a>
+          <a href="javascript:mikan_batch_action('disable')" class="btn btn-secondary d-none d-sm-inline-block">
+            {{ SVG.player_stop() }}
+            仅订阅
+          </a>
+          <a href="javascript:mikan_batch_action('disable')" class="btn btn-secondary d-sm-none btn-icon" title="批量设为仅订阅">
+            {{ SVG.player_stop() }}
+          </a>
+          <a href="javascript:mikan_batch_action('run')" class="btn btn-azure d-none d-lg-inline-block">
+            {{ SVG.bolt() }}
+            立即检查
+          </a>
+          <a href="javascript:mikan_batch_action('delete')" class="btn btn-danger d-none d-lg-inline-block">
+            {{ SVG.trash() }}
             批量删除
-          </button>
+          </a>
           {% endif %}
-          <button type="button" class="btn btn-primary btn-sm" onclick="open_mikan_add_modal()">
-            {{ SVG.plus() }} 手动新增
-          </button>
-          <button type="button" class="btn btn-twitter btn-sm" onclick="$('#modal-mikan-settings').modal('show')">
-            {{ SVG.settings() }} 全局与默认设置
-          </button>
-          <a href="/mikan.user.js" target="_blank" class="btn btn-outline-primary btn-sm" title="在装有 Tampermonkey 的浏览器中点击即可一键安装蜜柑网页订阅脚本">
-            安装油猴脚本
+          <a href="javascript:open_mikan_settings_modal()" class="btn btn-twitter d-none d-sm-inline-block">
+            {{ SVG.server_2() }}
+            Mikan全局设置
+          </a>
+          <a href="javascript:open_mikan_settings_modal()" class="btn btn-twitter d-sm-none btn-icon" title="Mikan全局设置">
+            {{ SVG.server_2() }}
+          </a>
+          <a href="javascript:open_mikan_userscript_modal()" class="btn btn-cyan d-none d-sm-inline-block">
+            {{ SVG.code_dots() }}
+            油猴脚本
+          </a>
+          <a href="javascript:open_mikan_userscript_modal()" class="btn btn-cyan d-sm-none btn-icon" title="油猴脚本">
+            {{ SVG.code_dots() }}
+          </a>
+          <a href="javascript:navmenu('mikan_rss_history')" class="btn d-none d-sm-inline-block">
+            {{ SVG.history() }}
+            订阅历史
+          </a>
+          <a href="javascript:navmenu('mikan_rss_history')" class="btn d-sm-none btn-icon" title="订阅历史">
+            {{ SVG.history() }}
           </a>
         </div>
       </div>
@@ -101,85 +99,118 @@
 </div>
 
 {% if Count > 0 %}
-<div class="page-body">
-  <div class="container-xl">
-    <div class="d-grid gap-3 grid-normal-card align-items-start">
-      {% for Item in Items %}
-      <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card">
-        <div class="mikan-card-check" onclick="event.stopPropagation();">
-          <input class="form-check-input m-0 mikan-select-box" type="checkbox" value="{{ Item.id }}">
-        </div>
-        <div class="mikan-card-status">
-          {% if Item.enabled %}
-            <span class="badge bg-green text-white">下载追更中</span>
-          {% else %}
-            <span class="badge bg-secondary text-white">仅订阅</span>
-          {% endif %}
-        </div>
-        <a href="javascript:void(0)" onclick="open_mikan_edit_modal('{{ Item.id }}')" class="text-decoration-none text-reset d-block">
-          <div class="mikan-poster-box">
-            {% if Item.poster %}
-              <img src="{{ Item.poster }}" alt="{{ Item.name }}" referrerpolicy="no-referrer" loading="lazy"
-                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-              <div class="text-muted flex-column align-items-center justify-content-center p-3 text-center" style="display:none;">
-                {{ SVG.device_tv() }}
-                <small class="mt-1">{{ Item.name }}</small>
+  <div class="page-body">
+    <div class="container-xl">
+      <div class="d-grid gap-3 grid-normal-card align-items-start">
+        {% for Item in Items %}
+          <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card">
+            <div class="mikan-card-check" onclick="event.stopPropagation();">
+              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}">
+            </div>
+            <a class="text-decoration-none text-reset d-block" href="javascript:open_mikan_edit_modal('{{ Item.id }}')">
+              <div class="text-center" style="overflow:hidden">
+                <custom-img img-class="w-100"
+                            img-src="{{ Item.image or Item.poster }}"
+                            img-ratio="60%"
+                            img-style="object-fit:cover;{% if not Item.enabled %}filter:grayscale(100%);opacity:0.62;{% endif %}"
+                ></custom-img>
               </div>
-            {% else %}
-              <div class="text-muted d-flex flex-column align-items-center justify-content-center p-3 text-center">
-                {{ SVG.device_tv() }}
-                <small class="mt-1">{{ Item.name }}</small>
+              {% set mikan_pct = (Item.downloaded_ep_count * 100 / Item.total_episodes) if (Item.total_episodes or 0) > 0 else 0 %}
+              {% set mikan_pct_clamped = 100 if mikan_pct > 100 else mikan_pct %}
+              <div class="card-progress" style="overflow: hidden">
+                <div class="progress-bar bg-green"
+                     style="width:{{ mikan_pct_clamped }}%"
+                     role="progressbar"
+                     aria-valuenow="{{ mikan_pct_clamped }}"
+                     aria-valuemin="0" aria-valuemax="100">
+                </div>
               </div>
-            {% endif %}
-          </div>
-          <div class="card-body p-2 text-center">
-            <div class="card-title mb-1 text-truncate fw-bold" title="{{ Item.name }}" style="font-size: 0.95rem;">
-              {{ Item.name }}
-            </div>
-            <div class="mb-1">
-              {% if Item.subgroup_name %}
-                <span class="badge bg-cyan-lt text-truncate" style="max-width: 100%;">{{ Item.subgroup_name }}</span>
-              {% else %}
-                <span class="badge bg-muted-lt">未标记字幕组</span>
-              {% endif %}
-            </div>
-            <div class="text-muted small">
-              已下 {{ Item.download_count or 0 }} 集
-              {% if not DefaultSetting.global_interval_enable %}
-                · {{ Item.interval }}分
-              {% endif %}
-            </div>
-            {% if Item.format_filter or Item.quick_includes or Item.quick_excludes or Item.custom_include or Item.custom_exclude %}
-            <div class="border-top pt-1 mt-1">
-              <small>
-                {% if Item.format_filter %}
-                  <span class="badge bg-yellow-lt me-1 mb-1">{{ Item.format_filter|upper }}</span>
-                {% endif %}
-                {% for qk in Item.quick_includes %}
-                  {% for preset in QuickIncludes %}
-                    {% if preset.key == qk %}
-                      <span class="badge bg-green-lt me-1 mb-1">{{ preset.label }}</span>
+              <div class="card-body text-center">
+                <div class="card-title mb-1 text-truncate" title="{{ Item.name }}">
+                  {% if Item.year %}
+                    {{ Item.name }} ({{ Item.year }}) {% if Item.season_str != "S00" %}{{ Item.season_str }}{% endif %}
+                  {% else %}
+                    {{ Item.name }} {% if Item.season_str != "S00" %}{{ Item.season_str }}{% endif %}
+                  {% endif %}
+                </div>
+                <div class="text-muted">
+                  {% if Item.enabled %}
+                    订阅和下载
+                    {% if (Item.total_episodes or 0) > 0 %}
+                      ({{ Item.downloaded_ep_count }}/{{ Item.total_episodes }})
+                    {% elif Item.downloaded_ep_count > 0 %}
+                      (已下 {{ Item.downloaded_ep_count }} 集)
                     {% endif %}
-                  {% endfor %}
-                {% endfor %}
-                {% if Item.custom_include %}
-                  <span class="badge bg-green-lt me-1 mb-1" title="自定义包含：{{ Item.custom_include }}">含:{{ Item.custom_include }}</span>
-                {% endif %}
-                {% if Item.quick_excludes or Item.custom_exclude %}
-                  <span class="badge bg-red-lt me-1 mb-1">含排除项</span>
-                {% endif %}
-              </small>
-            </div>
-            {% endif %}
+                  {% else %}
+                    仅订阅
+                    {% if (Item.total_episodes or 0) > 0 %}
+                      ({{ Item.downloaded_ep_count }}/{{ Item.total_episodes }})
+                    {% endif %}
+                  {% endif %}
+                </div>
+                <div{% if Item.subgroup_name or
+                      Item.format_filter or
+                      Item.quick_includes or
+                      Item.custom_include or
+                      Item.quick_excludes or
+                      Item.custom_exclude or
+                      (Item.download_setting and Item.download_setting in DownloadSettings) %} class="text-muted border-top pt-2 mt-2"
+                {% else %} class="text-muted"{% endif %}>
+                  <small>
+                    {% if Item.subgroup_name %}
+                      <span class="badge bg-cyan me-1 mb-1 text-wrap text-start" title="字幕组">
+                        {{ Item.subgroup_name }}
+                      </span>
+                    {% endif %}
+                    {% if Item.download_setting and Item.download_setting in DownloadSettings %}
+                      <span class="badge me-1 mb-1" title="下载设置">
+                        {{ DownloadSettings[Item.download_setting] }}
+                      </span>
+                    {% endif %}
+                    {% if Item.format_filter %}
+                      <span class="badge bg-yellow me-1 mb-1" title="视频封装格式">
+                        {{ Item.format_filter|upper }}
+                      </span>
+                    {% endif %}
+                    {% for qk in Item.quick_includes %}
+                      {% for preset in QuickIncludes %}
+                        {% if preset.key == qk %}
+                          <span class="badge bg-green me-1 mb-1 text-wrap text-start" title="包含版本">
+                            {{ preset.label }}
+                          </span>
+                        {% endif %}
+                      {% endfor %}
+                    {% endfor %}
+                    {% if Item.custom_include %}
+                      <span class="badge bg-green me-1 mb-1 text-wrap text-start" title="自定义包含">
+                        {{ Item.custom_include }}
+                      </span>
+                    {% endif %}
+                    {% for ek in Item.quick_excludes %}
+                      {% for preset in QuickExcludes %}
+                        {% if preset.key == ek %}
+                          <span class="badge bg-red me-1 mb-1 text-wrap text-start" title="排除项">
+                            {{ preset.label }}
+                          </span>
+                        {% endif %}
+                      {% endfor %}
+                    {% endfor %}
+                    {% if Item.custom_exclude %}
+                      <span class="badge bg-red me-1 mb-1 text-wrap text-start" title="自定义排除">
+                        {{ Item.custom_exclude }}
+                      </span>
+                    {% endif %}
+                  </small>
+                </div>
+              </div>
+            </a>
           </div>
-        </a>
+        {% endfor %}
       </div>
-      {% endfor %}
     </div>
   </div>
-</div>
 {% else %}
-  {{ OOPS.nodatafound('暂无 Mikan 订阅', '点击右上角「安装油猴脚本」，即可在 mikanani.me 字幕组旁一键点选发送到此处！') }}
+  {{ OOPS.nodatafound('没有订阅', '当前没有正在进行的 Mikan 订阅，点击右上角「油猴脚本」即可在蜜柑网页一键添加。') }}
 {% endif %}
 
 <!-- 第一步基础设置 + 第二步按需展开过滤与实时预览弹窗 -->
@@ -193,14 +224,15 @@
       <div class="modal-body">
         <input type="hidden" id="mikan_sub_id">
         <input type="hidden" id="mikan_sub_poster">
+        <input type="hidden" id="mikan_sub_image">
         <input type="hidden" id="mikan_sub_bangumi_url">
 
-        <!-- 第一步：秒开基础设置区（不发起任何外部 RSS 请求） -->
+        <!-- 第一步：秒开基础设置区（不主动发起任何外部 RSS 请求） -->
         <div class="row g-3 align-items-center mb-2">
           <div class="col-md-8">
             <label class="form-label required">番剧名称</label>
             <div class="input-group">
-              <input type="text" class="form-control" id="mikan_sub_name" placeholder="番剧标题">
+              <input type="text" class="form-control" id="mikan_sub_name" placeholder="番剧标题（自动从 TMDB 刮削识别）">
               <a href="#" target="_blank" id="mikan_open_origin_btn" class="btn btn-outline-secondary" style="display:none;">打开蜜柑页</a>
             </div>
           </div>
@@ -211,13 +243,42 @@
         </div>
 
         <div class="row g-3 mb-2">
-          <div class="col-md-9">
+          <div class="col-md-6">
+            <label class="form-label">TMDB 编号 <span class="text-muted small">（识别错误可改填后拉取或保存）</span></label>
+            <div class="input-group">
+              <input type="text" class="form-control" id="mikan_sub_tmdbid" placeholder="例如：258055">
+              <button type="button" class="btn btn-outline-primary" id="mikan_rescrape_btn" onclick="rescrape_mikan_by_tmdbid()">
+                {{ SVG.refresh() }} 拉取海报与集数
+              </button>
+            </div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">季号</label>
+            <input type="number" min="1" class="form-control" id="mikan_sub_season" value="1">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">
+              本季总集数
+              <span class="text-muted small" id="mikan_ep_check_hint"></span>
+            </label>
+            <input type="number" min="0" class="form-control" id="mikan_sub_total_ep" value="0" oninput="$('#mikan_sub_total_ep').data('manualDirty', '1'); $('#mikan_ep_check_hint').text('（手动锁定）');">
+          </div>
+        </div>
+
+        <div class="row g-3 mb-2">
+          <div class="col-md-8">
             <label class="form-label required">字幕组 RSS 链接</label>
             <input type="text" class="form-control" id="mikan_sub_rss" placeholder="https://mikanani.me/RSS/Bangumi?bangumiId=...&subgroupid=...">
           </div>
-          <div class="col-md-3">
-            <label class="form-label">独立间隔(分钟) <span class="form-help" title="当全局统一检查间隔关闭时，使用此独立间隔（默认 120 分钟）" data-bs-toggle="tooltip">?</span></label>
-            <input type="number" min="5" class="form-control" id="mikan_sub_interval" value="120">
+          <div class="col-md-4">
+            <label class="form-label">
+              独立检查间隔(分钟)
+              {% if DefaultSetting.global_interval_enable %}
+                <span class="text-muted small">（已启用全局 {{ DefaultSetting.global_interval }}m）</span>
+              {% endif %}
+            </label>
+            <input type="number" min="5" class="form-control" id="mikan_sub_interval" value="120"
+                   {% if DefaultSetting.global_interval_enable %}disabled title="当前已启用 Mikan 全局统一检查间隔，如需单独调整请先在 Mikan全局设置 中关闭全局间隔"{% endif %}>
           </div>
         </div>
 
@@ -225,49 +286,55 @@
           <div class="col-md-4">
             <label class="form-label">下载设置</label>
             <select class="form-select" id="mikan_sub_dl_setting">
-              <option value="">沿用 Mikan 默认设置</option>
+              <option value="">Mikan全局设置</option>
               {% for did, dname in DownloadSettings.items() %}
               <option value="{{ did }}">{{ dname }}</option>
               {% endfor %}
             </select>
           </div>
           <div class="col-md-5">
-            <label class="form-label">保存路径（留空沿用默认）</label>
-            <input type="text" class="form-control" id="mikan_sub_save_path" placeholder="留空使用默认目录">
+            <label class="form-label">保存路径</label>
+            <input type="text" class="form-control" id="mikan_sub_save_path" placeholder="留空使用 Mikan全局设置">
           </div>
           <div class="col-md-3">
             <label class="form-label">媒体识别</label>
             <select class="form-select" id="mikan_sub_recog">
-              <option value="">沿用默认</option>
+              <option value="">Mikan全局设置</option>
               <option value="Y">开启识别</option>
               <option value="N">关闭（手动识别）</option>
             </select>
           </div>
         </div>
 
-        <div class="d-flex flex-wrap align-items-center justify-content-between p-2 rounded border mb-3">
-          <label class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="mikan_sub_enabled">
-            <span class="form-check-label fw-bold">开启自动下载追更（同一集自动防重复下载）</span>
-          </label>
-          <button type="button" class="btn btn-outline-primary btn-sm mt-2 mt-sm-0" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
-            🔍 过滤与实时预览选项
+        <div class="d-flex flex-wrap align-items-center justify-content-between p-3 rounded border mb-3 gap-2">
+          <div class="d-flex flex-wrap align-items-center gap-4">
+            <label class="form-check form-switch m-0">
+              <input class="form-check-input" type="checkbox" id="mikan_sub_enabled" onchange="sync_mikan_enabled_label()">
+              <span class="form-check-label fw-bold" id="mikan_sub_enabled_label">仅订阅</span>
+            </label>
+            <label class="form-check m-0">
+              <input class="form-check-input" type="checkbox" id="mikan_sub_auto_complete" checked>
+              <span class="form-check-label">订阅完成后自动移入历史并删除</span>
+            </label>
+          </div>
+          <button type="button" class="btn btn-outline-primary" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
+            {{ SVG.filter() }} 过滤与实时预览选项
           </button>
         </div>
 
         <!-- 第二步：点击「过滤与实时预览选项」后才展开并拉取真实种子列表 -->
         <div id="mikan_filter_panel" class="d-none border rounded p-3 bg-surface-secondary">
-          <div class="d-flex align-items-center justify-content-between mb-2">
-            <h4 class="m-0" style="font-size: 0.95rem;">过滤规则与 RSS 实时命中预览</h4>
-            <button type="button" class="btn btn-sm btn-ghost-primary" onclick="load_mikan_rss_preview()">
-              🔄 重新拉取 RSS 列表
+          <div class="d-flex align-items-center justify-content-between mb-3">
+            <h4 class="m-0">过滤规则与 RSS 实时命中预览</h4>
+            <button type="button" class="btn btn-ghost-primary" onclick="load_mikan_rss_preview()">
+              {{ SVG.refresh() }} 重新拉取 RSS 列表
             </button>
           </div>
 
-          <div class="row g-2 mb-2">
+          <div class="row g-3 mb-3">
             <div class="col-md-4">
               <label class="form-label mb-1">视频封装格式</label>
-              <select class="form-select form-select-sm" id="mikan_filter_format" onchange="render_mikan_live_preview()">
+              <select class="form-select" id="mikan_filter_format" onchange="render_mikan_live_preview()">
                 <option value="">不限格式</option>
                 <option value="mkv">仅 MKV</option>
                 <option value="mp4">仅 MP4</option>
@@ -275,45 +342,45 @@
             </div>
             <div class="col-md-8">
               <label class="form-label mb-1">快捷包含版本（多选时需同时满足）</label>
-              <div class="d-flex flex-wrap gap-2 pt-1">
+              <div class="d-flex flex-wrap gap-3 pt-1">
                 {% for p in QuickIncludes %}
                 <label class="form-check form-check-inline m-0 mikan-chip-label">
                   <input class="form-check-input mikan-quick-inc" type="checkbox" value="{{ p.key }}" data-label="{{ p.label }}" data-pattern="{{ p.pattern }}" onchange="render_mikan_live_preview()">
-                  <span class="form-check-label small">{{ p.label }}</span>
+                  <span class="form-check-label">{{ p.label }}</span>
                 </label>
                 {% endfor %}
               </div>
             </div>
           </div>
 
-          <div class="mb-2">
+          <div class="mb-3">
             <label class="form-label mb-1">快捷排除项</label>
             <div class="d-flex flex-wrap gap-3">
               {% for p in QuickExcludes %}
               <label class="form-check form-check-inline m-0 mikan-chip-label">
                 <input class="form-check-input mikan-quick-exc" type="checkbox" value="{{ p.key }}" data-label="{{ p.label }}" data-pattern="{{ p.pattern }}" onchange="render_mikan_live_preview()">
-                <span class="form-check-label small">{{ p.label }}</span>
+                <span class="form-check-label">{{ p.label }}</span>
               </label>
               {% endfor %}
             </div>
           </div>
 
-          <div class="row g-2 mb-3">
+          <div class="row g-3 mb-3">
             <div class="col-md-6">
               <label class="form-label mb-1">自定义包含词（支持 <code>|</code> 或正则）</label>
-              <input type="text" class="form-control form-control-sm" id="mikan_custom_include" placeholder="例如：简日内封 或 CHS|JPSC" oninput="render_mikan_live_preview()">
+              <input type="text" class="form-control" id="mikan_custom_include" placeholder="例如：简日内封 或 CHS|JPSC" oninput="render_mikan_live_preview()">
             </div>
             <div class="col-md-6">
               <label class="form-label mb-1">自定义排除词（支持 <code>|</code> 或正则）</label>
-              <input type="text" class="form-control form-control-sm" id="mikan_custom_exclude" placeholder="例如：繁日|BIG5|合集|SP" oninput="render_mikan_live_preview()">
+              <input type="text" class="form-control" id="mikan_custom_exclude" placeholder="例如：繁日|BIG5|合集|SP" oninput="render_mikan_live_preview()">
             </div>
           </div>
 
-          <div id="mikan_preview_summary" class="small text-muted mb-2">
+          <div id="mikan_preview_summary" class="text-muted mb-2">
             正在准备预览...
           </div>
           <div class="mikan-preview-list bg-surface">
-            <table class="table table-sm table-vcenter card-table mb-0">
+            <table class="table table-vcenter card-table mb-0">
               <tbody id="mikan_preview_tbody">
               </tbody>
             </table>
@@ -321,11 +388,11 @@
         </div>
       </div>
       <div class="modal-footer justify-content-between">
-        <div>
-          <button type="button" class="btn btn-outline-danger btn-sm" id="mikan_delete_single_btn" onclick="delete_current_mikan_sub()">
+        <div class="btn-list">
+          <button type="button" class="btn btn-danger" id="mikan_delete_single_btn" onclick="delete_current_mikan_sub()">
             删除订阅
           </button>
-          <button type="button" class="btn btn-outline-secondary btn-sm ms-1" id="mikan_clear_hist_btn" onclick="clear_current_mikan_history()" title="清空该订阅已记录的集数以便重新下载">
+          <button type="button" class="btn" id="mikan_clear_hist_btn" onclick="clear_current_mikan_history()" title="清空该订阅已记录的集数以便重新下载">
             重置已下记录
           </button>
         </div>
@@ -342,40 +409,40 @@
   </div>
 </div>
 
-<!-- Mikan 全局与默认设置弹窗 -->
+<!-- Mikan 全局设置弹窗 -->
 <div class="modal modal-blur fade" id="modal-mikan-settings" tabindex="-1" role="dialog" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered" role="document">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title">Mikan 全局与默认设置</h5>
+        <h5 class="modal-title">Mikan全局设置</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
         <div class="mb-3">
           <label class="form-check form-switch">
             <input class="form-check-input" type="checkbox" id="mikan_cfg_default_enable" {% if DefaultSetting.default_enable_download %}checked{% endif %}>
-            <span class="form-check-label">新传入订阅默认开启自动下载（关闭时新点进来的订阅默认为「仅订阅」状态）</span>
+            <span class="form-check-label">新传入订阅默认设为「订阅和下载」（关闭时新订阅默认为「仅订阅」且海报变黑白灰）</span>
           </label>
         </div>
-        <div class="mb-3 p-2 border rounded">
+        <div class="mb-3">
+          <label class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" id="mikan_cfg_auto_complete" {% if DefaultSetting.auto_complete_delete %}checked{% endif %}>
+            <span class="form-check-label">订阅下满总集数后自动移入「订阅历史」并删除订阅</span>
+          </label>
+        </div>
+        <div class="mb-3 p-3 border rounded">
           <label class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="mikan_cfg_global_enable" {% if DefaultSetting.global_interval_enable %}checked{% endif %}>
+            <input class="form-check-input" type="checkbox" id="mikan_cfg_global_enable" {% if DefaultSetting.global_interval_enable %}checked{% endif %} onchange="$('#mikan_cfg_global_interval').prop('disabled', !this.checked);">
             <span class="form-check-label fw-bold">启用 Mikan 全局统一检查间隔（独立运行，不干扰自定义订阅）</span>
           </label>
-          <div class="row g-2">
-            <div class="col-6">
-              <label class="form-label small mb-1">全局检查间隔(分钟)</label>
-              <input type="number" min="5" class="form-control form-control-sm" id="mikan_cfg_global_interval" value="{{ DefaultSetting.global_interval }}">
-            </div>
-            <div class="col-6">
-              <label class="form-label small mb-1">关闭全局时的单卡默认间隔(分钟)</label>
-              <input type="number" min="5" class="form-control form-control-sm" id="mikan_cfg_default_interval" value="{{ DefaultSetting.default_interval }}">
-            </div>
+          <div>
+            <label class="form-label mb-1">全局检查间隔(分钟)</label>
+            <input type="number" min="5" class="form-control" id="mikan_cfg_global_interval" value="{{ DefaultSetting.global_interval }}" {% if not DefaultSetting.global_interval_enable %}disabled{% endif %}>
           </div>
         </div>
-        <div class="row g-2 mb-3">
+        <div class="row g-3 mb-3">
           <div class="col-md-6">
-            <label class="form-label">默认下载设置</label>
+            <label class="form-label">下载设置</label>
             <select class="form-select" id="mikan_cfg_dl_setting">
               <option value="">系统默认下载器</option>
               {% for did, dname in DownloadSettings.items() %}
@@ -384,34 +451,67 @@
             </select>
           </div>
           <div class="col-md-6">
-            <label class="form-label">默认媒体识别</label>
+            <label class="form-label">媒体识别</label>
             <select class="form-select" id="mikan_cfg_recog">
               <option value="Y" {% if DefaultSetting.recognization != 'N' %}selected{% endif %}>开启识别</option>
-              <option value="N" {% if DefaultSetting.recognization == 'N' %}selected{% endif %}>关闭（自己手动识别）</option>
+              <option value="N" {% if DefaultSetting.recognization == 'N' %}selected{% endif %}>关闭（手动识别）</option>
             </select>
           </div>
         </div>
         <div class="mb-3">
-          <label class="form-label">默认下载保存路径（可留空）</label>
+          <label class="form-label">下载保存路径（可留空）</label>
           <input type="text" class="form-control" id="mikan_cfg_save_path" value="{{ DefaultSetting.save_path }}" placeholder="例如：/downloads/anime">
         </div>
         <div class="mb-3">
           <label class="form-label">自定义 Mikan 镜像域名（可选，留空保持原链接域名）</label>
           <input type="text" class="form-control" id="mikan_cfg_domain" value="{{ DefaultSetting.mikan_domain }}" placeholder="例如：https://mikanime.tv">
         </div>
-        <div class="mb-3">
+        <div class="mb-1">
           <label class="form-check form-switch">
             <input class="form-check-input" type="checkbox" id="mikan_cfg_proxy" {% if DefaultSetting.proxy %}checked{% endif %}>
             <span class="form-check-label">访问 Mikan 时使用系统设置中的网络代理</span>
           </label>
         </div>
-        <div class="border-top pt-2 d-flex justify-content-between align-items-center">
-          <span class="text-muted small">如点击「安装油猴脚本」未自动弹出安装页，可手动复制脚本新建：</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="copy_mikan_userscript()">复制油猴脚本代码</button>
-        </div>
       </div>
       <div class="modal-footer">
+        <button type="button" class="btn me-auto" data-bs-dismiss="modal">取消</button>
         <button type="button" class="btn btn-primary" onclick="save_mikan_default_settings()">保存设置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 油猴脚本查看、一键复制与独立文件下载弹窗 -->
+<div class="modal modal-blur fade" id="modal-mikan-userscript" tabindex="-1" role="dialog" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Mikan 蜜柑一键订阅油猴脚本</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-3">
+          <label class="form-label">NAStool 访问地址（自动填入当前浏览器访问地址，如需远程反代地址可直接修改，下方脚本实时同步）</label>
+          <input type="text" class="form-control" id="mikan_script_server_url" value="{{ MikanServerUrl }}" oninput="refresh_userscript_code_by_origin()">
+        </div>
+        <div class="mb-2 d-flex justify-content-between align-items-center">
+          <label class="form-label m-0">脚本代码（可直接全选复制粘贴至 Tampermonkey「添加新脚本」中保存）</label>
+          <span class="text-success fw-bold" id="mikan_copy_ok_tip" style="display:none;">✓ 已复制到剪贴板！</span>
+        </div>
+        <textarea class="form-control font-monospace" id="mikan_userscript_textarea" rows="13" readonly style="font-size: 12px; line-height: 1.45;">{{ UserscriptCode }}</textarea>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <a href="/mikan.user.js" target="_blank" id="mikan_direct_install_link" class="btn btn-outline-primary">
+          浏览器直接唤起油猴安装
+        </a>
+        <div class="btn-list">
+          <button type="button" class="btn btn-cyan" onclick="download_mikan_userscript_file()">
+            {{ SVG.download() }} 下载 .user.js 文件
+          </button>
+          <button type="button" class="btn btn-primary" onclick="copy_mikan_userscript_from_box()">
+            一键复制脚本代码
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -420,21 +520,104 @@
 <script type="text/javascript">
   var MIKAN_PREVIEW_CACHE = [];
   var MIKAN_PREVIEW_LOADED = false;
+  var MIKAN_GLOBAL_INTERVAL_ENABLED = {{ 'true' if DefaultSetting.global_interval_enable else 'false' }};
+  var MIKAN_ORIG_SERVER_URL = {{ MikanServerUrl|tojson }};
+
+  function open_mikan_settings_modal() {
+    $("#modal-mikan-settings").modal("show");
+  }
+
+  function open_mikan_userscript_modal() {
+    $("#mikan_copy_ok_tip").hide();
+    var currentOrigin = window.location.origin || MIKAN_ORIG_SERVER_URL;
+    if (!$("#mikan_script_server_url").data("inited")) {
+      $("#mikan_script_server_url").val(currentOrigin).data("inited", "1");
+      refresh_userscript_code_by_origin();
+    }
+    $("#modal-mikan-userscript").modal("show");
+  }
+
+  function refresh_userscript_code_by_origin() {
+    var targetOrigin = ($("#mikan_script_server_url").val() || "").trim().replace(/\/+$/, "");
+    if (!targetOrigin) return;
+    var box = document.getElementById("mikan_userscript_textarea");
+    if (box && box.value) {
+      box.value = box.value.replace(/const NASTOOL_URL = ['"][^'"]*['"];/, "const NASTOOL_URL = " + JSON.stringify(targetOrigin) + ";");
+    }
+    $("#mikan_direct_install_link").attr("href", "/mikan.user.js?origin=" + encodeURIComponent(targetOrigin));
+  }
+
+  function copy_mikan_userscript_from_box() {
+    var box = document.getElementById("mikan_userscript_textarea");
+    if (!box) return;
+    box.focus();
+    box.select();
+    box.setSelectionRange(0, box.value.length);
+    var copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (e) {
+      copied = false;
+    }
+    if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(box.value).then(function () {
+        $("#mikan_copy_ok_tip").fadeIn(150);
+      });
+      return;
+    }
+    if (copied) {
+      $("#mikan_copy_ok_tip").fadeIn(150);
+    } else {
+      show_warning_modal("浏览器限制自动复制，代码已为您全选，请直接按 Ctrl+C 复制！");
+    }
+  }
+
+  function download_mikan_userscript_file() {
+    var box = document.getElementById("mikan_userscript_textarea");
+    if (!box || !box.value) return;
+    var blob = new Blob([box.value], { type: "text/javascript;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "nastool-mikan.user.js";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 200);
+  }
+
+  function sync_mikan_enabled_label() {
+    var on = $("#mikan_sub_enabled").prop("checked");
+    if (on) {
+      $("#mikan_sub_enabled_label").text("订阅和下载").removeClass("text-muted").addClass("text-green");
+    } else {
+      $("#mikan_sub_enabled_label").text("仅订阅").removeClass("text-green").addClass("text-muted");
+    }
+  }
 
   function open_mikan_add_modal() {
-    $("#mikan_edit_modal_title").text("手动新增 Mikan 订阅");
+    $("#mikan_edit_modal_title").text("新增 Mikan 订阅");
     $("#mikan_sub_id").val("");
     $("#mikan_sub_poster").val("");
+    $("#mikan_sub_image").val("");
     $("#mikan_sub_bangumi_url").val("");
     $("#mikan_open_origin_btn").hide();
     $("#mikan_sub_name").val("");
     $("#mikan_sub_group").val("");
+    $("#mikan_sub_tmdbid").val("");
+    $("#mikan_sub_season").val("1");
+    $("#mikan_sub_total_ep").val("").data("manualDirty", "");
+    $("#mikan_ep_check_hint").text("（留空自动从 TMDB 刮削）");
     $("#mikan_sub_rss").val("");
-    $("#mikan_sub_interval").val("{{ DefaultSetting.default_interval }}");
+    $("#mikan_sub_interval").val("120").prop("disabled", MIKAN_GLOBAL_INTERVAL_ENABLED);
     $("#mikan_sub_dl_setting").val("");
     $("#mikan_sub_save_path").val("");
     $("#mikan_sub_recog").val("");
     $("#mikan_sub_enabled").prop("checked", {{ 'true' if DefaultSetting.default_enable_download else 'false' }});
+    $("#mikan_sub_auto_complete").prop("checked", {{ 'true' if DefaultSetting.auto_complete_delete else 'false' }});
+    sync_mikan_enabled_label();
     $("#mikan_filter_format").val("");
     $(".mikan-quick-inc, .mikan-quick-exc").prop("checked", false);
     $("#mikan_custom_include").val("");
@@ -449,13 +632,14 @@
     reset_mikan_filter_panel();
     ajax_post("get_mikan_sub", { id: subId }, function (ret) {
       if (ret.code !== 0) {
-        show_warning_modal(ret.msg || "读取订阅失败");
+        show_fail_modal(ret.msg || "读取订阅失败");
         return;
       }
       var d = ret.detail;
-      $("#mikan_edit_modal_title").text("配置订阅：" + (d.name || ""));
+      $("#mikan_edit_modal_title").text("编辑订阅：" + (d.name || ""));
       $("#mikan_sub_id").val(d.id || "");
       $("#mikan_sub_poster").val(d.poster || "");
+      $("#mikan_sub_image").val(d.image || "");
       $("#mikan_sub_bangumi_url").val(d.bangumi_url || "");
       if (d.bangumi_url) {
         $("#mikan_open_origin_btn").attr("href", d.bangumi_url).show();
@@ -464,12 +648,24 @@
       }
       $("#mikan_sub_name").val(d.name || "");
       $("#mikan_sub_group").val(d.subgroup_name || "");
+      $("#mikan_sub_tmdbid").val(d.tmdbid || "");
+      $("#mikan_sub_season").val(d.season || 1);
+      $("#mikan_sub_total_ep").val(d.total_episodes || 0).data("manualDirty", d.manual_total_episodes ? "1" : "");
+      if (d.manual_total_episodes) {
+        $("#mikan_ep_check_hint").text("（已手动修改，不再自动检查）");
+      } else if (d.tmdbid) {
+        $("#mikan_ep_check_hint").text("（周检 " + (d.tmdb_ep_check_count || 1) + "/3）");
+      } else {
+        $("#mikan_ep_check_hint").text("");
+      }
       $("#mikan_sub_rss").val(d.rss_url || "");
-      $("#mikan_sub_interval").val(d.interval || 120);
+      $("#mikan_sub_interval").val(d.interval || 120).prop("disabled", MIKAN_GLOBAL_INTERVAL_ENABLED);
       $("#mikan_sub_dl_setting").val(d.download_setting || "");
       $("#mikan_sub_save_path").val(d.save_path || "");
       $("#mikan_sub_recog").val(d.recognization || "");
       $("#mikan_sub_enabled").prop("checked", !!d.enabled);
+      $("#mikan_sub_auto_complete").prop("checked", d.auto_delete_on_complete !== false);
+      sync_mikan_enabled_label();
 
       $("#mikan_filter_format").val(d.format_filter || "");
       $(".mikan-quick-inc").each(function () {
@@ -486,11 +682,36 @@
     });
   }
 
+  function rescrape_mikan_by_tmdbid() {
+    var subId = $("#mikan_sub_id").val();
+    var tmdbid = ($("#mikan_sub_tmdbid").val() || "").trim();
+    var season = $("#mikan_sub_season").val() || 1;
+    if (!tmdbid || !/^\d+$/.test(tmdbid)) {
+      show_fail_modal("请先输入纯数字 TMDB 编号！");
+      return;
+    }
+    $("#mikan_rescrape_btn").prop("disabled", true).text("正在拉取...");
+    ajax_post("rescrape_mikan_tmdb", { id: subId, tmdbid: tmdbid, season: season }, function (ret) {
+      $("#mikan_rescrape_btn").prop("disabled", false).html({{ (SVG.refresh() ~ ' 拉取海报与集数')|tojson }});
+      if (ret.code !== 0 || !ret.item) {
+        show_fail_modal(ret.msg || "拉取 TMDB 信息失败");
+        return;
+      }
+      var it = ret.item;
+      if (it.name) $("#mikan_sub_name").val(it.name);
+      if (it.season) $("#mikan_sub_season").val(it.season);
+      if (it.image) $("#mikan_sub_image").val(it.image);
+      if (it.poster) $("#mikan_sub_poster").val(it.poster);
+      $("#mikan_sub_total_ep").val(it.total_episodes || 0).data("manualDirty", "");
+      $("#mikan_ep_check_hint").text("（周检 1/3）");
+    });
+  }
+
   function reset_mikan_filter_panel() {
     MIKAN_PREVIEW_CACHE = [];
     MIKAN_PREVIEW_LOADED = false;
     $("#mikan_filter_panel").addClass("d-none");
-    $("#mikan_toggle_filter_btn").text("🔍 过滤与实时预览选项");
+    $("#mikan_toggle_filter_btn").html({{ (SVG.filter() ~ ' 过滤与实时预览选项')|tojson }});
     $("#mikan_preview_tbody").empty();
     $("#mikan_preview_summary").text("");
   }
@@ -500,19 +721,19 @@
     var panel = $("#mikan_filter_panel");
     if (panel.hasClass("d-none")) {
       panel.removeClass("d-none");
-      $("#mikan_toggle_filter_btn").text("🔼 收起过滤与预览");
+      $("#mikan_toggle_filter_btn").html({{ (SVG.chevron_up() ~ ' 收起过滤与预览')|tojson }});
       if (!MIKAN_PREVIEW_LOADED) {
         load_mikan_rss_preview();
       }
     } else {
       panel.addClass("d-none");
-      $("#mikan_toggle_filter_btn").text("🔍 过滤与实时预览选项");
+      $("#mikan_toggle_filter_btn").html({{ (SVG.filter() ~ ' 过滤与实时预览选项')|tojson }});
     }
   }
 
   function load_mikan_rss_preview() {
     var subId = $("#mikan_sub_id").val();
-    var rssUrl = $("#mikan_sub_rss").val().trim();
+    var rssUrl = ($("#mikan_sub_rss").val() || "").trim();
     if (!rssUrl) {
       $("#mikan_preview_summary").html('<span class="text-danger">请先填写上方字幕组 RSS 链接</span>');
       return;
@@ -556,7 +777,7 @@
     for (var j = 0; j < excList.length; j++) {
       if (excList[j].key === "no_cht_only") {
         var hasCht = /繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b/i.test(title);
-        var hasChs = /简体|简中|简日|简繁|\bCHS\b|\bGB\b|\bJPSC\b/i.test(title);
+        var hasChs = /简体|简中|简日|简繁|简日繁|简繁日|三语|\bCHS\b|\bGB\b|\bJPSC\b/i.test(title);
         if (hasCht && !hasChs) {
           return { ok: false, reason: "排除纯繁体" };
         }
@@ -590,8 +811,8 @@
     $(".mikan-quick-exc:checked").each(function () {
       excList.push({ key: $(this).val(), label: $(this).data("label"), pattern: $(this).data("pattern") });
     });
-    var customInc = $("#mikan_custom_include").val().trim();
-    var customExc = $("#mikan_custom_exclude").val().trim();
+    var customInc = ($("#mikan_custom_include").val() || "").trim();
+    var customExc = ($("#mikan_custom_exclude").val() || "").trim();
 
     var willDl = 0, alreadyDl = 0, dupSkip = 0, filteredOut = 0;
     var seenEpisodes = {};
@@ -628,7 +849,7 @@
       var safeTitle = $("<div>").text(item.title).html();
       rowsHtml += '<tr class="' + rowClass + '">' +
         '<td class="w-1 text-nowrap">' + statusBadge + '</td>' +
-        '<td class="small">' + epTag + safeTitle + sizeTag + '</td>' +
+        '<td>' + epTag + safeTitle + sizeTag + '</td>' +
         '</tr>';
     }
 
@@ -647,30 +868,42 @@
     $(".mikan-quick-inc:checked").each(function () { qInc.push($(this).val()); });
     var qExc = [];
     $(".mikan-quick-exc:checked").each(function () { qExc.push($(this).val()); });
-    return {
+    var isManualDirty = $("#mikan_sub_total_ep").data("manualDirty") === "1";
+    var totalEpRaw = ($("#mikan_sub_total_ep").val() || "").toString().trim();
+
+    var payload = {
       id: $("#mikan_sub_id").val(),
       poster: $("#mikan_sub_poster").val(),
+      image: $("#mikan_sub_image").val(),
       bangumi_url: $("#mikan_sub_bangumi_url").val(),
-      name: $("#mikan_sub_name").val().trim(),
-      subgroup_name: $("#mikan_sub_group").val().trim(),
-      rss_url: $("#mikan_sub_rss").val().trim(),
+      name: ($("#mikan_sub_name").val() || "").trim(),
+      subgroup_name: ($("#mikan_sub_group").val() || "").trim(),
+      tmdbid: ($("#mikan_sub_tmdbid").val() || "").trim(),
+      season: $("#mikan_sub_season").val(),
+      rss_url: ($("#mikan_sub_rss").val() || "").trim(),
       interval: $("#mikan_sub_interval").val(),
       download_setting: $("#mikan_sub_dl_setting").val(),
-      save_path: $("#mikan_sub_save_path").val().trim(),
+      save_path: ($("#mikan_sub_save_path").val() || "").trim(),
       recognization: $("#mikan_sub_recog").val(),
       enabled: $("#mikan_sub_enabled").prop("checked"),
+      auto_delete_on_complete: $("#mikan_sub_auto_complete").prop("checked"),
       format_filter: $("#mikan_filter_format").val(),
       quick_includes: qInc,
       quick_excludes: qExc,
-      custom_include: $("#mikan_custom_include").val().trim(),
-      custom_exclude: $("#mikan_custom_exclude").val().trim()
+      custom_include: ($("#mikan_custom_include").val() || "").trim(),
+      custom_exclude: ($("#mikan_custom_exclude").val() || "").trim()
     };
+    if (isManualDirty && totalEpRaw !== "") {
+      payload.total_episodes = totalEpRaw;
+      payload.manual_total_episodes = true;
+    }
+    return payload;
   }
 
   function save_mikan_sub_modal() {
     var payload = collect_mikan_modal_payload();
     if (!payload.rss_url) {
-      show_warning_modal("请填写字幕组 RSS 链接");
+      show_fail_modal("请填写字幕组 RSS 链接");
       return;
     }
     $("#mikan_save_btn").prop("disabled", true).text("保存中...");
@@ -680,7 +913,7 @@
         $("#modal-mikan-edit").modal("hide");
         window_history_refresh();
       } else {
-        show_warning_modal(ret.msg || "保存失败");
+        show_fail_modal(ret.msg || "保存失败");
       }
     });
   }
@@ -689,11 +922,10 @@
     var payload = collect_mikan_modal_payload();
     if (!payload.id) return;
     $("#mikan_run_single_btn").prop("disabled", true).text("检查下载中...");
-    // 先保存当前过滤改动再立即运行，避免改了过滤没保存就运行
     ajax_post("save_mikan_sub", payload, function (sret) {
       if (sret.code !== 0) {
         $("#mikan_run_single_btn").prop("disabled", false).text("立即检查下载");
-        show_warning_modal(sret.msg || "保存失败");
+        show_fail_modal(sret.msg || "保存失败");
         return;
       }
       ajax_post("run_mikan_sub", { id: payload.id }, function (ret) {
@@ -744,7 +976,7 @@
   function mikan_batch_action(action) {
     var ids = get_selected_mikan_ids();
     if (!ids.length) {
-      show_warning_modal("请先勾选左上角复选框选择要操作的番剧卡片");
+      show_fail_modal("请先勾选卡片左上角复选框选择要操作的番剧！");
       return;
     }
     var runBatch = function () {
@@ -753,7 +985,7 @@
           window_history_refresh();
           if (action === "run") show_success_modal(ret.msg);
         } else {
-          show_warning_modal(ret.msg || "操作失败");
+          show_fail_modal(ret.msg || "操作失败");
         }
       });
     };
@@ -770,13 +1002,13 @@
   function save_mikan_default_settings() {
     var params = {
       default_enable_download: $("#mikan_cfg_default_enable").prop("checked"),
+      auto_complete_delete: $("#mikan_cfg_auto_complete").prop("checked"),
       global_interval_enable: $("#mikan_cfg_global_enable").prop("checked"),
       global_interval: $("#mikan_cfg_global_interval").val(),
-      default_interval: $("#mikan_cfg_default_interval").val(),
       download_setting: $("#mikan_cfg_dl_setting").val(),
       recognization: $("#mikan_cfg_recog").val(),
-      save_path: $("#mikan_cfg_save_path").val().trim(),
-      mikan_domain: $("#mikan_cfg_domain").val().trim(),
+      save_path: ($("#mikan_cfg_save_path").val() || "").trim(),
+      mikan_domain: ($("#mikan_cfg_domain").val() || "").trim(),
       proxy: $("#mikan_cfg_proxy").prop("checked")
     };
     ajax_post("save_mikan_default_setting", params, function (ret) {
@@ -784,27 +1016,7 @@
         $("#modal-mikan-settings").modal("hide");
         window_history_refresh();
       } else {
-        show_warning_modal(ret.msg || "保存失败");
-      }
-    });
-  }
-
-  function copy_mikan_userscript() {
-    ajax_post("get_mikan_userscript", { origin: window.location.origin }, function (ret) {
-      if (ret.code === 0 && ret.script) {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(ret.script).then(function () {
-            show_success_modal("油猴脚本代码已复制到剪贴板！打开 Tampermonkey -> 添加新脚本粘贴保存即可。");
-          });
-        } else {
-          var ta = document.createElement("textarea");
-          ta.value = ret.script;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          ta.remove();
-          show_success_modal("油猴脚本代码已复制到剪贴板！");
-        }
+        show_fail_modal(ret.msg || "保存失败");
       }
     });
   }

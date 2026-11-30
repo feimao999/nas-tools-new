@@ -970,7 +970,7 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
 class TestV40SlimmingAndCompatibility(unittest.TestCase):
     def test_version_and_slimmed_manifests(self):
         import version
-        self.assertEqual(version.APP_VERSION, "v4.0")
+        self.assertEqual(version.APP_VERSION, "v4.1")
 
         pkg_txt = (ROOT_DIR / "package_list.txt").read_text(encoding="utf-8")
         for removed in ("chromium-chromedriver", "xvfb", "ffmpeg"):
@@ -1214,11 +1214,35 @@ class TestMikanSubscriptionManager(unittest.TestCase):
             def __init__(self, title="", mtype=None):
                 self.title = title
                 self.type = mtype
+                self.year = ""
+                self.overview = ""
                 self.tmdb_info = {}
+                self.tmdb_id = ""
                 self.begin_season = None
                 self.begin_episode = None
                 self.end_episode = None
                 self.enclosure = ""
+                self._msg_img = ""
+                self._poster_img = ""
+
+            def set_tmdb_info(self, info):
+                self.tmdb_info = info or {}
+                if isinstance(info, dict):
+                    self.tmdb_id = str(info.get("id") or "")
+                    self.title = info.get("name") or self.title
+                    air = str(info.get("first_air_date") or "")
+                    self.year = air[:4] if len(air) >= 4 else ""
+                    self.overview = info.get("overview") or ""
+                    if info.get("backdrop_path"):
+                        self._msg_img = f"https://image.tmdb.org/t/p/w500{info['backdrop_path']}"
+                    if info.get("poster_path"):
+                        self._poster_img = f"https://image.tmdb.org/t/p/w500{info['poster_path']}"
+
+            def get_message_image(self):
+                return self._msg_img
+
+            def get_poster_image(self):
+                return self._poster_img
 
             def set_torrent_info(self, **kwargs):
                 self.enclosure = kwargs.get("enclosure", "")
@@ -1281,12 +1305,13 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         ):
             mikan_mod = importlib.import_module("app.mikan")
             mgr = mikan_mod.MikanManager()
-            return mgr, dl_instance, rss_instance, FakeScheduler, real_types_mod
+            return mgr, dl_instance, rss_instance, media_instance, FakeMetaInfo, FakeScheduler, real_types_mod
 
     def test_add_or_update_default_off_and_preserve_filters(self):
-        mgr, _, _, FakeScheduler, types_mod = self._load_mikan_manager()
+        mgr, _, _, _, _, FakeScheduler, types_mod = self._load_mikan_manager()
         self.assertTrue(hasattr(types_mod.SystemConfigKey, "MikanSubscriptions"))
         self.assertTrue(hasattr(types_mod.SystemConfigKey, "MikanDefaultSetting"))
+        self.assertTrue(hasattr(types_mod.SystemConfigKey, "MikanHistory"))
 
         # 默认新增后自动下载为关闭（enabled=False），不启动定时任务
         code, _, item = mgr.add_or_update_from_mikan({
@@ -1322,7 +1347,7 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(item2["quick_includes"], ["chs_jpn", "1080p"])
 
     def test_match_torrent_filter_and_cht_exclusion(self):
-        mgr, _, _, _, _ = self._load_mikan_manager()
+        mgr, _, _, _, _, _, _ = self._load_mikan_manager()
 
         # MKV + 简日双语 + 排除纯繁体
         ok1, _ = mgr.match_torrent_filter(
@@ -1332,6 +1357,20 @@ class TestMikanSubscriptionManager(unittest.TestCase):
             quick_excludes=["no_cht_only"],
         )
         self.assertTrue(ok1)
+
+        # 三语打包（简日繁 / 简繁日）匹配且不被「排除纯繁体」误杀
+        ok_tri1, _ = mgr.match_torrent_filter(
+            "[LoliHouse] 直至魔女消逝 [09][1080p][简日繁内封].mkv",
+            quick_includes=["chs_cht_jpn"],
+            quick_excludes=["no_cht_only"],
+        )
+        ok_tri2, _ = mgr.match_torrent_filter(
+            "[LoliHouse] 直至魔女消逝 [09][1080p][简繁日字幕].mkv",
+            quick_includes=["chs_cht_jpn"],
+            quick_excludes=["no_cht_only"],
+        )
+        self.assertTrue(ok_tri1)
+        self.assertTrue(ok_tri2)
 
         # MP4 被 MKV 过滤拦截
         ok_mp4, reason_mp4 = mgr.match_torrent_filter(
@@ -1363,7 +1402,7 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertTrue(ok_custom)
 
     def test_same_episode_deduplication_and_independent_scheduler(self):
-        mgr, dl_instance, rss_instance, FakeScheduler, _ = self._load_mikan_manager()
+        mgr, dl_instance, rss_instance, _, _, FakeScheduler, _ = self._load_mikan_manager()
         mgr.save_default_settings({"default_enable_download": False, "global_interval_enable": True, "global_interval": 120})
 
         _, _, sub = mgr.add_or_update_from_mikan({
@@ -1424,12 +1463,130 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(mgr.extract_episode_key("[LoliHouse] Mob Psycho 100 - 09 [WebRip 1080p].mkv"), "S01E09")
         self.assertEqual(mgr.extract_episode_key("【幻樱字幕组】【4月新番】【直至魔女消逝】【09v2】【GB_MP4】.mp4"), "S01E09")
 
-        # 油猴脚本生成校验
-        script = mgr.build_userscript("http://192.168.0.15", "my-secret-key")
-        self.assertIn("http://192.168.0.15", script)
-        self.assertIn("my-secret-key", script)
-        self.assertIn("/api/v1/mikan/subscribe", script)
-        self.assertIn("+ NAStool", script)
+        # 油猴脚本生成校验（兼容纯数字 int api_key 与空 api_key 自动生成，彻底杜绝 500）
+        script_int = mgr.build_userscript("http://192.168.0.15/", 12345678)
+        self.assertIn("'http://192.168.0.15'", script_int)
+        self.assertIn("'12345678'", script_int)
+        self.assertIn("/api/v1/mikan/subscribe", script_int)
+        self.assertIn("+ NAStool", script_int)
+
+        auto_tok = mgr.get_or_init_api_key()
+        self.assertTrue(len(auto_tok) >= 16)
+        self.assertTrue(mgr.verify_api_key(auto_tok))
+        self.assertFalse(mgr.verify_api_key("wrong-key"))
+
+    def test_tmdb_scrape_three_time_ep_check_and_auto_archive_history(self):
+        mgr, _, rss_instance, media_instance, FakeMetaInfo, _, _ = self._load_mikan_manager()
+
+        tmdb_db = {
+            "258055": {
+                "id": 258055,
+                "name": "直至魔女消逝",
+                "first_air_date": "2025-04-01",
+                "backdrop_path": "/witch_backdrop.jpg",
+                "poster_path": "/witch_poster.jpg",
+                "overview": "见习魔女梅格的旅途。",
+                "ep_count": 1,  # 模拟刚开播首周 TMDB 只录了 1 集占位
+            },
+            "274069": {
+                "id": 274069,
+                "name": "九龙大众浪漫",
+                "first_air_date": "2025-04-05",
+                "backdrop_path": "/kowloon_backdrop.jpg",
+                "poster_path": "/kowloon_poster.jpg",
+                "overview": "九龙城寨恋物语。",
+                "ep_count": 13,
+            },
+        }
+
+        def fake_get_media_info(title="", mtype=None):
+            mi = FakeMetaInfo(title=title, mtype=mtype)
+            if "魔女" in title or "Majo" in title:
+                mi.set_tmdb_info(tmdb_db["258055"])
+            return mi
+
+        media_instance.get_media_info.side_effect = fake_get_media_info
+        media_instance.get_tmdb_info.side_effect = lambda mtype=None, tmdbid=None: tmdb_db.get(str(tmdbid), {})
+        media_instance.get_tmdb_tv_seasons.return_value = [{"season_number": 1, "episode_count": 12}]
+        media_instance.get_tmdb_season_episodes_num.side_effect = (
+            lambda tv_info=None, season=1: int((tv_info or {}).get("ep_count") or 0)
+        )
+
+        # 1. 新增订阅自动走 TMDB 刮削（记为第 1 次集数检查），拉取横版背景图 backdrop
+        code, _, sub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=615",
+            "name": "Aru Majo ga Shinu Made",
+            "subgroup_name": "VCB-Studio",
+        })
+        self.assertEqual(code, 0)
+        self.assertEqual(sub["tmdbid"], "258055")
+        self.assertEqual(sub["name"], "直至魔女消逝")
+        self.assertEqual(sub["year"], "2025")
+        self.assertIn("/witch_backdrop.jpg", sub["image"])
+        self.assertEqual(sub["total_episodes"], 1)
+        self.assertEqual(sub["tmdb_ep_check_count"], 1)
+        self.assertFalse(sub["manual_total_episodes"])
+
+        # 开启下载后推送第 01 集：由于开播首周 total=1 且尚未满 3 次检查，防误删保护生效，不应提前归档删除！
+        mgr.batch_action([sub["id"]], "enable")
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[VCB-Studio] Aru Majo ga Shinu Made [01][1080p].mkv", "enclosure": "https://mikan/1.torrent", "size": 100}
+        ]
+        mgr.check_one(sub["id"])
+        self.assertEqual(len(mgr.get_subscriptions()), 1)
+        self.assertEqual(len(mgr.get_history()), 0)
+
+        # 2. 未满 1 周时不重复刷集数；满第 1 周执行第 2 次检查，满第 2 周执行第 3 次检查，第 3 周起永久停止！
+        cur_sub = mgr.get_subscription(sub["id"])
+        t0 = cur_sub["next_tmdb_ep_check_ts"] - 7 * 86400
+        self.assertFalse(mgr.maybe_refresh_tmdb_episodes(cur_sub, now_ts=t0 + 3 * 86400))
+
+        tmdb_db["258055"]["ep_count"] = 2
+        self.assertTrue(mgr.maybe_refresh_tmdb_episodes(cur_sub, now_ts=t0 + 7 * 86400 + 10))
+        self.assertEqual(cur_sub["tmdb_ep_check_count"], 2)
+        self.assertEqual(cur_sub["total_episodes"], 2)
+
+        tmdb_db["258055"]["ep_count"] = 3
+        self.assertTrue(mgr.maybe_refresh_tmdb_episodes(cur_sub, now_ts=t0 + 14 * 86400 + 20))
+        self.assertEqual(cur_sub["tmdb_ep_check_count"], 3)
+        self.assertEqual(cur_sub["total_episodes"], 3)
+        self.assertEqual(cur_sub["next_tmdb_ep_check_ts"], 0)
+
+        # 第 4 次（满 3 周后）不再触发请求
+        tmdb_db["258055"]["ep_count"] = 24
+        self.assertFalse(mgr.maybe_refresh_tmdb_episodes(cur_sub, now_ts=t0 + 21 * 86400 + 30))
+        self.assertEqual(cur_sub["total_episodes"], 3)
+
+        # 3. 手动修改 TMDB 编号重刮，随后手动把总集数改为 2 -> 锁定不再周检，再下完第 02 集即自动移入订阅历史！
+        _, _, rescraped = mgr.rescrape_subscription_tmdb(sub["id"], "274069", season=1)
+        self.assertEqual(rescraped["name"], "九龙大众浪漫")
+        self.assertIn("/kowloon_backdrop.jpg", rescraped["image"])
+        self.assertEqual(rescraped["total_episodes"], 13)
+        self.assertEqual(rescraped["tmdb_ep_check_count"], 1)
+
+        mgr.update_subscription({"id": sub["id"], "total_episodes": 2, "manual_total_episodes": True})
+        locked_sub = mgr.get_subscription(sub["id"])
+        self.assertTrue(locked_sub["manual_total_episodes"])
+        self.assertFalse(mgr.maybe_refresh_tmdb_episodes(locked_sub, now_ts=t0 + 30 * 86400))
+
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[VCB-Studio] Kowloon [02][1080p].mkv", "enclosure": "https://mikan/2.torrent", "size": 100}
+        ]
+        _, dl_cnt2, msg_done = mgr.check_one(sub["id"])
+        self.assertEqual(dl_cnt2, 1)
+        self.assertIn("自动归档至订阅历史", msg_done)
+        self.assertEqual(len(mgr.get_subscriptions()), 0)
+        hist = mgr.get_history()
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["name"], "九龙大众浪漫")
+        self.assertEqual(hist[0]["tmdbid"], "274069")
+
+        # 4. 从订阅历史一键重新订阅与删除历史
+        re_code, _ = mgr.resubscribe_from_history(hist[0]["id"])
+        self.assertEqual(re_code, 0)
+        self.assertEqual(len(mgr.get_subscriptions()), 1)
+        mgr.delete_history(hist[0]["id"])
+        self.assertEqual(len(mgr.get_history()), 0)
 
 
 if __name__ == "__main__":
