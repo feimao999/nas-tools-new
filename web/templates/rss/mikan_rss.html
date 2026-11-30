@@ -6,13 +6,42 @@
   }
   .mikan-card-check {
     position: absolute;
-    top: 8px;
-    left: 8px;
-    z-index: 5;
-    background: rgba(15, 23, 42, 0.65);
-    border-radius: 6px;
-    padding: 4px 6px;
-    line-height: 1;
+    top: 10px;
+    left: 10px;
+    z-index: 6;
+    display: none;
+  }
+  #mikan_wall_wrap.select-mode .mikan-card-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .mikan-round-check {
+    width: 22px !important;
+    height: 22px !important;
+    border-radius: 50% !important;
+    border: 2px solid rgba(255, 255, 255, 0.92) !important;
+    background-color: rgba(15, 23, 42, 0.55) !important;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+    cursor: pointer;
+    margin: 0 !important;
+  }
+  .mikan-round-check:checked {
+    background-color: #206bc4 !important;
+    border-color: #ffffff !important;
+  }
+  #mikan_wall_wrap.select-mode .mikan-card.is-selected {
+    box-shadow: 0 0 0 2.5px #206bc4 !important;
+  }
+  .mikan-top-icon-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 0 !important;
+  }
+  .mikan-top-icon-btn svg.icon {
+    margin: 0 !important;
+    vertical-align: middle !important;
   }
   .mikan-hidden-tag {
     position: absolute;
@@ -91,22 +120,27 @@
           <a href="javascript:navmenu('mikan_rss_history')" class="btn d-sm-none btn-icon" title="订阅历史">
             {{ SVG.history() }}
           </a>
-          <button type="button" id="mikan_bulb_btn" class="btn btn-icon" onclick="toggle_mikan_bulb()" title="点击显示已隐藏的海报">
-            <span id="mikan_bulb_icon_off">
-              <svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-                <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
-                <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7"/>
-                <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
-                <path d="M9.7 17l4.6 0"/>
-              </svg>
-            </span>
-            <span id="mikan_bulb_icon_on" style="display:none;">
-              <svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="currentColor" stroke-linecap="round" stroke-linejoin="round">
-                <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
-                <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7" fill="none"/>
-                <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
-              </svg>
-            </span>
+          {% if Count > 0 %}
+          <button type="button" id="mikan_select_mode_btn" class="btn d-none d-sm-inline-block" onclick="toggle_mikan_select_mode()">
+            {{ SVG.circle_check() }}
+            批量选择
+          </button>
+          <button type="button" id="mikan_select_mode_btn_sm" class="btn d-sm-none btn-icon mikan-top-icon-btn" onclick="toggle_mikan_select_mode()" title="批量选择">
+            {{ SVG.circle_check() }}
+          </button>
+          {% endif %}
+          <button type="button" id="mikan_bulb_btn" class="btn btn-icon mikan-top-icon-btn" onclick="toggle_mikan_bulb()" title="点击显示已隐藏的海报">
+            <svg id="mikan_bulb_icon_off" xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+              <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7"/>
+              <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
+              <path d="M9.7 17l4.6 0"/>
+            </svg>
+            <svg id="mikan_bulb_icon_on" style="display:none;" xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+              <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7" fill="none"/>
+              <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
+            </svg>
           </button>
         </div>
       </div>
@@ -144,8 +178,8 @@
           <button type="button" class="btn btn-danger btn-sm" onclick="mikan_batch_action('delete')">
             {{ SVG.trash() }} 批量删除
           </button>
-          <button type="button" class="btn btn-ghost-secondary btn-sm" onclick="mikan_clear_selection()">
-            取消选择
+          <button type="button" class="btn btn-ghost-secondary btn-sm" onclick="toggle_mikan_select_mode(false)">
+            退出选择
           </button>
         </div>
       </div>
@@ -158,12 +192,12 @@
         {% for Item in Items %}
           <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card {% if Item.hidden %}mikan-card-is-hidden{% endif %}" data-hidden="{{ '1' if Item.hidden else '0' }}">
             <div class="mikan-card-check" onclick="event.stopPropagation();">
-              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}" data-hidden="{{ '1' if Item.hidden else '0' }}" onchange="update_mikan_batch_toolbar()">
+              <input class="form-check-input mikan-round-check mikan-select-box" type="checkbox" value="{{ Item.id }}" data-hidden="{{ '1' if Item.hidden else '0' }}" onchange="sync_card_selected_style(this); update_mikan_batch_toolbar();">
             </div>
             {% if Item.hidden %}
             <div class="mikan-hidden-tag">已隐藏</div>
             {% endif %}
-            <a class="text-decoration-none text-reset d-block" href="javascript:open_mikan_edit_modal('{{ Item.id }}')">
+            <a class="text-decoration-none text-reset d-block" href="javascript:void(0)" onclick="handle_mikan_card_click(event, '{{ Item.id }}', this)">
               <div class="text-center" style="overflow:hidden">
                 <custom-img img-class="w-100"
                             img-src="{{ Item.image or Item.poster }}"
@@ -191,28 +225,24 @@
                 </div>
                 <div class="text-muted">
                   {% if Item.enabled %}
-                    订阅和下载
+                    <span class="badge bg-green"></span>  订阅和下载
                     {% if (Item.total_episodes or 0) > 0 %}
                       ({{ Item.downloaded_ep_count }}/{{ Item.total_episodes }})
                     {% elif Item.downloaded_ep_count > 0 %}
                       (已下 {{ Item.downloaded_ep_count }} 集)
                     {% endif %}
                   {% else %}
-                    仅订阅
+                    <span class="badge bg-red"></span>  仅订阅
                     {% if (Item.total_episodes or 0) > 0 %}
                       ({{ Item.downloaded_ep_count }}/{{ Item.total_episodes }})
                     {% endif %}
                   {% endif %}
                 </div>
-                <div{% if Item.subgroup_name or
-                      Item.format_filter or
-                      Item.quick_includes or
-                      Item.custom_include or
-                      Item.quick_excludes or
-                      Item.custom_exclude or
-                      (Item.download_setting and Item.download_setting in DownloadSettings) %} class="text-muted border-top pt-2 mt-2"
-                {% else %} class="text-muted"{% endif %}>
+                <div class="text-muted border-top pt-2 mt-2">
                   <small>
+                    <span class="badge bg-indigo me-1 mb-1" title="当前订阅季数">
+                      第{{ Item.season }}季
+                    </span>
                     {% if Item.subgroup_name %}
                       <span class="badge bg-cyan me-1 mb-1 text-wrap text-start" title="字幕组">
                         {{ Item.subgroup_name }}
@@ -584,6 +614,43 @@
   var MIKAN_ORIG_SERVER_URL = {{ MikanServerUrl|tojson }};
   var MIKAN_SHOW_HIDDEN = !!window._mikanKeepBulbOnOnce;
   window._mikanKeepBulbOnOnce = false;
+  var MIKAN_SELECT_MODE = false;
+
+  function sync_card_selected_style(chk) {
+    var card = $(chk).closest(".mikan-card");
+    if ($(chk).prop("checked")) {
+      card.addClass("is-selected");
+    } else {
+      card.removeClass("is-selected");
+    }
+  }
+
+  function toggle_mikan_select_mode(forceVal) {
+    MIKAN_SELECT_MODE = (typeof forceVal === "boolean") ? forceVal : !MIKAN_SELECT_MODE;
+    var wrap = document.getElementById("mikan_wall_wrap");
+    if (MIKAN_SELECT_MODE) {
+      if (wrap) wrap.classList.add("select-mode");
+      $("#mikan_select_mode_btn, #mikan_select_mode_btn_sm").addClass("btn-azure");
+    } else {
+      if (wrap) wrap.classList.remove("select-mode");
+      $("#mikan_select_mode_btn, #mikan_select_mode_btn_sm").removeClass("btn-azure");
+      $(".mikan-select-box").prop("checked", false);
+      $(".mikan-card").removeClass("is-selected");
+    }
+    update_mikan_batch_toolbar();
+  }
+
+  function handle_mikan_card_click(ev, subId, anchorEl) {
+    if (MIKAN_SELECT_MODE) {
+      ev.preventDefault();
+      var chk = $(anchorEl).closest(".mikan-card").find(".mikan-select-box");
+      chk.prop("checked", !chk.prop("checked"));
+      sync_card_selected_style(chk[0]);
+      update_mikan_batch_toolbar();
+      return;
+    }
+    open_mikan_edit_modal(subId);
+  }
 
   function apply_mikan_bulb_state() {
     var wrap = document.getElementById("mikan_wall_wrap");
@@ -600,7 +667,7 @@
         btn.title = "灯泡已点亮（正显示 " + hiddenCount + " 项隐藏海报），点击关闭恢复隐藏";
       }
       if (iconOff) iconOff.style.display = "none";
-      if (iconOn) iconOn.style.display = "inline";
+      if (iconOn) iconOn.style.display = "block";
       $("#mikan_all_hidden_notice").hide();
       $("#mikan_cards_grid").show();
     } else {
@@ -609,10 +676,11 @@
         btn.classList.remove("mikan-bulb-lit");
         btn.title = hiddenCount > 0 ? ("点击点亮显示已隐藏的海报（共 " + hiddenCount + " 项）") : "点击显示已隐藏的海报";
       }
-      if (iconOff) iconOff.style.display = "inline";
+      if (iconOff) iconOff.style.display = "block";
       if (iconOn) iconOn.style.display = "none";
       // 关闭灯泡时自动取消已隐藏卡片上的勾选，防止误批量操作
       $(".mikan-card-is-hidden .mikan-select-box").prop("checked", false);
+      $(".mikan-card-is-hidden").removeClass("is-selected");
       if (totalCount > 0 && hiddenCount === totalCount) {
         $("#mikan_all_hidden_notice").show();
         $("#mikan_cards_grid").hide();
@@ -1114,7 +1182,7 @@
     $("#mikan_selected_count").text(cnt);
     var bar = document.getElementById("mikan_batch_toolbar");
     if (!bar) return;
-    if (cnt > 0) {
+    if (MIKAN_SELECT_MODE || cnt > 0) {
       var hasVisibleItem = false;
       var hasHiddenItem = false;
       checked.each(function () {
@@ -1124,7 +1192,7 @@
           hasVisibleItem = true;
         }
       });
-      $("#mikan_batch_hide_btn").toggle(hasVisibleItem);
+      $("#mikan_batch_hide_btn").toggle(cnt === 0 || hasVisibleItem);
       $("#mikan_batch_unhide_btn").toggle(hasHiddenItem);
       bar.style.display = "flex";
     } else {
@@ -1138,11 +1206,13 @@
       : $(".mikan-card:not(.mikan-card-is-hidden) .mikan-select-box");
     var allChecked = boxes.length > 0 && boxes.filter(":checked").length === boxes.length;
     boxes.prop("checked", !allChecked);
+    boxes.each(function () { sync_card_selected_style(this); });
     update_mikan_batch_toolbar();
   }
 
   function mikan_clear_selection() {
     $(".mikan-select-box").prop("checked", false);
+    $(".mikan-card").removeClass("is-selected");
     update_mikan_batch_toolbar();
   }
 
