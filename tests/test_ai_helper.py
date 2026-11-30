@@ -1345,18 +1345,31 @@ class TestMikanSubscriptionManager(unittest.TestCase):
             "format_filter": "mkv",
             "quick_includes": ["chs_jpn", "1080p"],
         })
-        code2, _, item2 = mgr.add_or_update_from_mikan({
+        code2, msg2, item2 = mgr.add_or_update_from_mikan({
             "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=615",
             "name": "直至魔女消逝",
             "subgroup_name": "VCB-Studio",
             "poster": "https://mikanani.me/images/Bangumi/202504/poster.jpg",
         })
         self.assertEqual(code2, 0)
+        self.assertIn("切换字幕组", msg2)
+        self.assertFalse(item2.get("_duplicate", False))
         self.assertEqual(len(mgr.get_subscriptions()), 1)
         self.assertEqual(item2["subgroup_name"], "VCB-Studio")
         self.assertEqual(item2["subgroup_id"], "615")
         self.assertEqual(item2["format_filter"], "mkv")
         self.assertEqual(item2["quick_includes"], ["chs_jpn", "1080p"])
+
+        # 重复点击同一个番剧 + 同一个字幕组：绝不重复建卡，且明确返回 _duplicate 标记与「已在订阅中」提醒
+        code_dup, msg_dup, item_dup = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=615",
+            "name": "直至魔女消逝",
+            "subgroup_name": "VCB-Studio",
+        })
+        self.assertEqual(code_dup, 0)
+        self.assertTrue(item_dup.get("_duplicate"))
+        self.assertIn("已在订阅中", msg_dup)
+        self.assertEqual(len(mgr.get_subscriptions()), 1)
 
     def test_match_torrent_filter_and_cht_exclusion(self):
         mgr, _, _, _, _, _, _ = self._load_mikan_manager()
@@ -1538,6 +1551,10 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(sub["total_episodes"], 1)
         self.assertEqual(sub["tmdb_ep_check_count"], 1)
         self.assertFalse(sub["manual_total_episodes"])
+
+        # 验证处于「仅订阅」状态时同样接入「订阅日历」数据源
+        cal_items = mgr.get_calendar_mediainfos()
+        self.assertEqual(cal_items, [{"id": "258055", "rssid": "", "season": 1, "name": "直至魔女消逝"}])
 
         # 开启下载后推送第 01 集：由于开播首周 total=1 且尚未满 3 次检查，防误删保护生效，不应提前归档删除！
         mgr.batch_action([sub["id"]], "enable")

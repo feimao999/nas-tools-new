@@ -1,6 +1,10 @@
 html {
     --safe-area-inset-top: 0px;
-    min-height: calc(100% + env(safe-area-inset-top) + var(--safe-area-inset-top))
+    scrollbar-gutter: stable;
+}
+
+body.modal-open {
+    padding-right: 0 !important;
 }
 
 body, .page {
@@ -454,6 +458,10 @@ LI.directory a.selected {
 
 .grid-normal-card {
     grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+}
+
+.grid-rss-card {
+    grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
 }
 
 .grid-media-card {

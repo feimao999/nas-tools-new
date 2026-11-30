@@ -5193,6 +5193,8 @@ class WebAction:
         ]
         # 自定义订阅
         RssTvItems += RssChecker().get_userrss_mediainfos()
+        # Mikan 订阅（含「仅订阅」与「订阅和下载」）
+        RssTvItems += MikanManager().get_calendar_mediainfos()
         # 电视剧订阅去重
         Uniques = set()
         UniqueTvItems = []

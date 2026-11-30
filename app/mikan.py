@@ -166,6 +166,23 @@ class MikanManager:
                 return item
         return {}
 
+    def get_calendar_mediainfos(self) -> list:
+        """
+        返回所有已识别 TMDB 编号的 Mikan 订阅（含「仅订阅」与「订阅和下载」），供「订阅日历」与 iCal 展示当月播出排期
+        """
+        items = []
+        for sub in self.get_subscriptions():
+            tmdbid = str(sub.get("tmdbid") or "").strip()
+            if not tmdbid or not tmdbid.isdigit():
+                continue
+            items.append({
+                "id": tmdbid,
+                "rssid": "",
+                "season": self._safe_positive_int(sub.get("season"), 1),
+                "name": sub.get("name") or "",
+            })
+        return items
+
     def _save_subscriptions(self, items: list):
         self.systemconfig.set(SystemConfigKey.MikanSubscriptions, items)
 
@@ -664,6 +681,14 @@ class MikanManager:
 
             if existing_idx is not None:
                 target = subs[existing_idx]
+                old_rss = str(target.get("rss_url") or "").strip()
+                old_bg = str(target.get("bangumi_id") or "").strip()
+                old_sg = str(target.get("subgroup_id") or "").strip()
+                is_exact_same = (
+                    (old_rss and old_rss == rss_url)
+                    or (bangumi_id and old_bg == bangumi_id and subgroup_id and old_sg == subgroup_id)
+                ) and not explicit_tmdbid
+
                 target["rss_url"] = rss_url
                 if bangumi_id:
                     target["bangumi_id"] = bangumi_id
@@ -693,8 +718,14 @@ class MikanManager:
                         target["poster"] = mikan_poster
 
                 subs[existing_idx] = self._normalize_item(target)
-                saved_item = subs[existing_idx]
-                action_msg = f"已更新订阅：《{saved_item['name']}》"
+                saved_item = dict(subs[existing_idx])
+                if is_exact_same:
+                    saved_item["_duplicate"] = True
+                    sg_tip = f"（{saved_item['subgroup_name']}）" if saved_item.get("subgroup_name") else ""
+                    action_msg = f"《{saved_item['name']}》{sg_tip}已在订阅中，无需重复添加"
+                else:
+                    sg_tip = saved_item.get("subgroup_name") or subgroup_id or "新字幕组"
+                    action_msg = f"该番剧已在订阅中，已切换字幕组为「{sg_tip}」：《{saved_item['name']}》"
             else:
                 enabled_init = (
                     self._to_bool(payload["enabled"])
@@ -1412,7 +1443,7 @@ class MikanManager:
         return f"""// ==UserScript==
 // @name         NAStool - Mikan 蜜柑一键订阅助手
 // @namespace    https://github.com/feimao999/nas-tools-new
-// @version      1.1.0
+// @version      1.1.1
 // @description  在蜜柑计划（mikanani.me / mikanime.tv）每个字幕组旁添加 [+ NAStool] 按钮，一键发送字幕组 RSS 到 NAStool Mikan 订阅
 // @match        https://mikanani.me/*
 // @match        https://*.mikanani.me/*
@@ -1429,7 +1460,9 @@ class MikanManager:
   const NASTOOL_URL = {repr(base_url)};
   const NASTOOL_API_KEY = {repr(key_str)};
 
-  function showToast(msg, ok = true) {{
+  function showToast(msg, level = 'ok') {{
+    const bgMap = {{ ok: '#2fb344', warn: '#f59f00', err: '#d63939' }};
+    const bgColor = level === true ? bgMap.ok : (level === false ? bgMap.err : (bgMap[level] || bgMap.ok));
     const el = document.createElement('div');
     el.textContent = msg;
     Object.assign(el.style, {{
@@ -1443,11 +1476,11 @@ class MikanManager:
       fontSize: '13px',
       fontWeight: '600',
       boxShadow: '0 4px 14px rgba(0,0,0,0.25)',
-      backgroundColor: ok ? '#2fb344' : '#d63939',
+      backgroundColor: bgColor,
       transition: 'opacity 0.3s ease'
     }});
     document.body.appendChild(el);
-    setTimeout(() => {{ el.style.opacity = '0'; setTimeout(() => el.remove(), 350); }}, 2600);
+    setTimeout(() => {{ el.style.opacity = '0'; setTimeout(() => el.remove(), 350); }}, 2800);
   }}
 
   function extractPosterFromStyle(el) {{
@@ -1576,9 +1609,15 @@ class MikanManager:
             try {{
               const data = JSON.parse(res.responseText || '{{}}');
               if (res.status === 200 && data.code === 0) {{
-                btn.textContent = '✓ 已订阅';
-                btn.style.backgroundColor = '#2fb344';
-                showToast(data.message || data.msg || '已同步到 NAStool Mikan 订阅', true);
+                if (data.duplicate) {{
+                  btn.textContent = '✓ 已在订阅';
+                  btn.style.backgroundColor = '#f59f00';
+                  showToast(data.message || data.msg || '该番剧已在订阅中，无需重复添加', 'warn');
+                }} else {{
+                  btn.textContent = '✓ 已订阅';
+                  btn.style.backgroundColor = '#2fb344';
+                  showToast(data.message || data.msg || '已同步到 NAStool Mikan 订阅', 'ok');
+                }}
               }} else {{
                 btn.textContent = origText;
                 showToast('添加失败：' + (data.message || data.msg || res.statusText), false);

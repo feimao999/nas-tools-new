@@ -43,34 +43,6 @@
           <a href="javascript:open_mikan_add_modal()" class="btn btn-primary d-sm-none btn-icon" title="新增订阅">
             {{ SVG.plus() }}
           </a>
-          {% if Count > 0 %}
-          <a href="javascript:mikan_select_all()" class="btn d-none d-md-inline-block">
-            {{ SVG.checkbox() }}
-            全选/反选
-          </a>
-          <a href="javascript:mikan_batch_action('enable')" class="btn btn-success d-none d-sm-inline-block">
-            {{ SVG.player_play() }}
-            订阅和下载
-          </a>
-          <a href="javascript:mikan_batch_action('enable')" class="btn btn-success d-sm-none btn-icon" title="批量设为订阅和下载">
-            {{ SVG.player_play() }}
-          </a>
-          <a href="javascript:mikan_batch_action('disable')" class="btn btn-secondary d-none d-sm-inline-block">
-            {{ SVG.player_stop() }}
-            仅订阅
-          </a>
-          <a href="javascript:mikan_batch_action('disable')" class="btn btn-secondary d-sm-none btn-icon" title="批量设为仅订阅">
-            {{ SVG.player_stop() }}
-          </a>
-          <a href="javascript:mikan_batch_action('run')" class="btn btn-azure d-none d-lg-inline-block">
-            {{ SVG.bolt() }}
-            立即检查
-          </a>
-          <a href="javascript:mikan_batch_action('delete')" class="btn btn-danger d-none d-lg-inline-block">
-            {{ SVG.trash() }}
-            批量删除
-          </a>
-          {% endif %}
           <a href="javascript:open_mikan_settings_modal()" class="btn btn-twitter d-none d-sm-inline-block">
             {{ SVG.server_2() }}
             Mikan全局设置
@@ -101,11 +73,38 @@
 {% if Count > 0 %}
   <div class="page-body">
     <div class="container-xl">
-      <div class="d-grid gap-3 grid-normal-card align-items-start">
+      <!-- 勾选海报后才浮现的紧凑批量操作栏 -->
+      <div id="mikan_batch_toolbar" class="mb-3 p-2 px-3 bg-surface rounded-3 border align-items-center justify-content-between flex-wrap gap-2" style="display:none;">
+        <div class="text-muted small">
+          已选择 <strong id="mikan_selected_count" class="text-body">0</strong> 项订阅
+        </div>
+        <div class="btn-list">
+          <button type="button" class="btn btn-sm" onclick="mikan_select_all()">
+            {{ SVG.checkbox() }} 全选/反选
+          </button>
+          <button type="button" class="btn btn-success btn-sm" onclick="mikan_batch_action('enable')">
+            {{ SVG.player_play() }} 订阅和下载
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="mikan_batch_action('disable')">
+            {{ SVG.player_stop() }} 仅订阅
+          </button>
+          <button type="button" class="btn btn-azure btn-sm" onclick="mikan_batch_action('run')">
+            {{ SVG.bolt() }} 立即检查
+          </button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="mikan_batch_action('delete')">
+            {{ SVG.trash() }} 批量删除
+          </button>
+          <button type="button" class="btn btn-ghost-secondary btn-sm" onclick="mikan_clear_selection()">
+            取消选择
+          </button>
+        </div>
+      </div>
+
+      <div class="d-grid gap-3 grid-rss-card align-items-start">
         {% for Item in Items %}
           <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card">
             <div class="mikan-card-check" onclick="event.stopPropagation();">
-              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}">
+              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}" onchange="update_mikan_batch_toolbar()">
             </div>
             <a class="text-decoration-none text-reset d-block" href="javascript:open_mikan_edit_modal('{{ Item.id }}')">
               <div class="text-center" style="overflow:hidden">
@@ -794,7 +793,14 @@
     return { ok: true, reason: "匹配" };
   }
 
-  // 实时本地过滤渲染（勾选或输入时 0 延迟即时响应）
+  function parse_ep_sort_tuple(epKey) {
+    if (!epKey) return [9999, 9999];
+    var m = /^S(\d+)E(\d+)/i.exec(epKey);
+    if (m) return [parseInt(m[1], 10), parseInt(m[2], 10)];
+    return [9999, 9999];
+  }
+
+  // 实时本地过滤渲染（绿色的「会下载」置顶，并按 S01E01 -> S01E02 从小到大升序排列）
   function render_mikan_live_preview() {
     if (!MIKAN_PREVIEW_LOADED) return;
     if (!MIKAN_PREVIEW_CACHE.length) {
@@ -816,7 +822,7 @@
 
     var willDl = 0, alreadyDl = 0, dupSkip = 0, filteredOut = 0;
     var seenEpisodes = {};
-    var rowsHtml = "";
+    var evaluatedRows = [];
 
     for (var idx = 0; idx < MIKAN_PREVIEW_CACHE.length; idx++) {
       var item = MIKAN_PREVIEW_CACHE[idx];
@@ -824,33 +830,57 @@
       var sizeTag = item.size_str ? ('<span class="text-muted small ms-2">' + item.size_str + '</span>') : '';
       var statusBadge = "";
       var rowClass = "";
+      var groupOrder = 3;
 
       if (item.already_downloaded) {
         alreadyDl++;
+        groupOrder = 1;
         if (item.episode_key) seenEpisodes[item.episode_key] = true;
         statusBadge = '<span class="badge bg-blue-lt">已下载过</span>';
       } else {
         var res = match_item_in_js(item, fmt, incList, excList, customInc, customExc);
         if (!res.ok) {
           filteredOut++;
+          groupOrder = 3;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-secondary-lt">' + res.reason + '</span>';
         } else if (item.episode_key && seenEpisodes[item.episode_key]) {
           dupSkip++;
+          groupOrder = 2;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-yellow-lt">同集跳过</span>';
         } else {
           willDl++;
+          groupOrder = 0;
           if (item.episode_key) seenEpisodes[item.episode_key] = true;
           statusBadge = '<span class="badge bg-green text-white">会下载</span>';
         }
       }
 
       var safeTitle = $("<div>").text(item.title).html();
-      rowsHtml += '<tr class="' + rowClass + '">' +
-        '<td class="w-1 text-nowrap">' + statusBadge + '</td>' +
-        '<td>' + epTag + safeTitle + sizeTag + '</td>' +
-        '</tr>';
+      var epTuple = parse_ep_sort_tuple(item.episode_key);
+      evaluatedRows.push({
+        groupOrder: groupOrder,
+        sea: epTuple[0],
+        ep: epTuple[1],
+        origIdx: idx,
+        html: '<tr class="' + rowClass + '">' +
+          '<td class="w-1 text-nowrap">' + statusBadge + '</td>' +
+          '<td>' + epTag + safeTitle + sizeTag + '</td>' +
+          '</tr>'
+      });
+    }
+
+    evaluatedRows.sort(function (a, b) {
+      if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+      if (a.sea !== b.sea) return a.sea - b.sea;
+      if (a.ep !== b.ep) return a.ep - b.ep;
+      return a.origIdx - b.origIdx;
+    });
+
+    var rowsHtml = "";
+    for (var k = 0; k < evaluatedRows.length; k++) {
+      rowsHtml += evaluatedRows[k].html;
     }
 
     $("#mikan_preview_summary").html(
@@ -967,10 +997,24 @@
     return ids;
   }
 
+  function update_mikan_batch_toolbar() {
+    var cnt = $(".mikan-select-box:checked").length;
+    $("#mikan_selected_count").text(cnt);
+    var bar = document.getElementById("mikan_batch_toolbar");
+    if (!bar) return;
+    bar.style.display = cnt > 0 ? "flex" : "none";
+  }
+
   function mikan_select_all() {
     var boxes = $(".mikan-select-box");
     var allChecked = boxes.length > 0 && boxes.filter(":checked").length === boxes.length;
     boxes.prop("checked", !allChecked);
+    update_mikan_batch_toolbar();
+  }
+
+  function mikan_clear_selection() {
+    $(".mikan-select-box").prop("checked", false);
+    update_mikan_batch_toolbar();
   }
 
   function mikan_batch_action(action) {

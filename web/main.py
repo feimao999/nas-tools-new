@@ -1132,9 +1132,11 @@ def api_mikan_subscribe():
 
     payload = request.get_json(silent=True) or request.form.to_dict() or {}
     code, msg, item = mgr.add_or_update_from_mikan(payload)
+    is_dup = bool((item or {}).pop("_duplicate", False)) if isinstance(item, dict) else False
     resp = make_response({
         "code": code,
         "success": code == 0,
+        "duplicate": is_dup,
         "message": msg,
         "data": item or {},
     })
