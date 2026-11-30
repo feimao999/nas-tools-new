@@ -36,6 +36,7 @@ from app.message import Message, MessageCenter
 from app.plugins import PluginManager, EventManager
 from app.rss import Rss
 from app.rsschecker import RssChecker
+from app.mikan import MikanManager
 from app.scheduler import Scheduler
 from app.searcher import Searcher
 from app.sites import Sites, SiteUserInfo, SiteCookie, SiteConf
@@ -244,6 +245,13 @@ class WebAction:
             "get_system_processes": self.get_system_processes,
             "run_plugin_method": self.run_plugin_method,
             "get_library_resume": self.__get_resume,
+            "get_mikan_sub": self.__get_mikan_sub,
+            "save_mikan_sub": self.__save_mikan_sub,
+            "batch_mikan_sub": self.__batch_mikan_sub,
+            "run_mikan_sub": self.__run_mikan_sub,
+            "preview_mikan_rss": self.__preview_mikan_rss,
+            "save_mikan_default_setting": self.__save_mikan_default_setting,
+            "get_mikan_userscript": self.__get_mikan_userscript,
         }
         # 远程命令响应
         self._commands = {
@@ -309,6 +317,8 @@ class WebAction:
         Sync().stop_service()
         # 关闭自定义订阅
         RssChecker().stop_service()
+        # 关闭 Mikan 订阅定时任务
+        MikanManager().stop_service()
         # 关闭自动删种
         TorrentRemover().stop_service()
         # 关闭下载器监控
@@ -326,6 +336,8 @@ class WebAction:
         Sync()
         # 启动自定义订阅服务
         RssChecker()
+        # 启动独立 Mikan 订阅定时任务
+        MikanManager()
         # 启动自动删种服务
         TorrentRemover()
         # 加载插件
@@ -5399,3 +5411,66 @@ class WebAction:
             "id": item.get("cmd"),
             "name": item.get("desc")
         } for item in PluginManager().get_plugin_commands()]
+
+    @staticmethod
+    def __get_mikan_sub(data):
+        sub_id = (data or {}).get("id")
+        detail = MikanManager().get_subscription(sub_id)
+        if not detail:
+            return {"code": 1, "msg": "未找到该订阅"}
+        return {"code": 0, "detail": detail}
+
+    @staticmethod
+    def __save_mikan_sub(data):
+        code, msg, item = MikanManager().update_subscription(data or {})
+        return {"code": code, "msg": msg, "item": item}
+
+    @staticmethod
+    def __batch_mikan_sub(data):
+        ids = (data or {}).get("ids") or []
+        action = (data or {}).get("action") or ""
+        code, msg = MikanManager().batch_action(ids=ids, action=action)
+        return {"code": code, "msg": msg}
+
+    @staticmethod
+    def __run_mikan_sub(data):
+        sub_id = (data or {}).get("id") or ""
+        code, cnt, msg = MikanManager().check_one(sub_id)
+        return {"code": code, "count": cnt, "msg": msg}
+
+    @staticmethod
+    def __preview_mikan_rss(data):
+        """
+        仅在用户主动点击「过滤选项」时调用：拉取指定 Mikan RSS 真实种子列表供前端实时过滤预览
+        """
+        sub_id = (data or {}).get("id") or ""
+        rss_url = (data or {}).get("rss_url") or ""
+        proxy = (data or {}).get("proxy")
+        mgr = MikanManager()
+        if sub_id:
+            sub = mgr.get_subscription(sub_id)
+            if sub:
+                if rss_url:
+                    sub = dict(sub)
+                    sub["rss_url"] = rss_url
+                items = mgr.fetch_rss_items(sub)
+                return {"code": 0, "items": items}
+        if not rss_url:
+            return {"code": 1, "msg": "请先填写 RSS 链接", "items": []}
+        p_override = None if proxy in ("", None, "default") else mgr._to_bool(proxy)
+        items = mgr.fetch_rss_items(rss_url, proxy_override=p_override)
+        return {"code": 0, "items": items}
+
+    @staticmethod
+    def __save_mikan_default_setting(data):
+        saved = MikanManager().save_default_settings(data or {})
+        return {"code": 0, "msg": "保存成功", "setting": saved}
+
+    @staticmethod
+    def __get_mikan_userscript(data):
+        origin = ((data or {}).get("origin") or "").strip().rstrip("/")
+        if not origin:
+            origin = (Config().get_config("app") or {}).get("domain") or "http://127.0.0.1:3000"
+        api_key = (Config().get_config("security") or {}).get("api_key") or ""
+        script = MikanManager.build_userscript(origin, api_key)
+        return {"code": 0, "script": script}

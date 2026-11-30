@@ -38,6 +38,7 @@ from app.mediaserver import MediaServer
 from app.message import Message
 from app.plugins import EventManager
 from app.rsschecker import RssChecker
+from app.mikan import MikanManager
 from app.sites import Sites, SiteUserInfo
 from app.subscribe import Subscribe
 from app.sync import Sync
@@ -1051,6 +1052,70 @@ def filterrule():
                            Count=len(result.get("ruleGroups")),
                            RuleGroups=result.get("ruleGroups"),
                            Init_RuleGroups=result.get("initRules"))
+
+
+# Mikan 订阅独立页面
+@App.route('/mikan_rss', methods=['POST', 'GET'])
+@login_required
+def mikan_rss():
+    mgr = MikanManager()
+    Items = mgr.get_subscriptions()
+    DefaultSetting = mgr.get_default_settings()
+    DownloadSettings = {did: attr["name"] for did, attr in Downloader().get_download_setting().items()}
+    return render_template("rss/mikan_rss.html",
+                           Items=Items,
+                           Count=len(Items),
+                           DefaultSetting=DefaultSetting,
+                           DownloadSettings=DownloadSettings,
+                           QuickIncludes=mgr.QUICK_INCLUDE_PRESETS,
+                           QuickExcludes=mgr.QUICK_EXCLUDE_PRESETS)
+
+
+# Mikan 油猴脚本一键安装地址
+@App.route('/mikan.user.js', methods=['GET'])
+@login_required
+def mikan_userscript():
+    app_domain = (Config().get_config("app") or {}).get("domain") or ""
+    server_url = app_domain.strip().rstrip("/") if app_domain.strip() else request.host_url.rstrip("/")
+    api_key = (Config().get_config("security") or {}).get("api_key") or ""
+    script_text = MikanManager.build_userscript(server_url=server_url, api_key=api_key)
+    return Response(script_text, mimetype="text/javascript; charset=utf-8")
+
+
+# 供油猴脚本跨域一键发送 Mikan 订阅的接口
+@App.route('/api/v1/mikan/subscribe', methods=['POST', 'OPTIONS'])
+def api_mikan_subscribe():
+    cors_headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    }
+    if request.method == "OPTIONS":
+        return make_response(("", 204, cors_headers))
+
+    # 校验 apikey（支持 URL query ?apikey=xxx 或 Authorization: Bearer xxx）
+    expected_key = (Config().get_config("security") or {}).get("api_key") or ""
+    req_key = (request.args.get("apikey") or "").strip()
+    if not req_key:
+        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        if auth_hdr:
+            req_key = auth_hdr.split()[-1]
+    if not expected_key or req_key != expected_key:
+        resp = make_response({"code": 401, "success": False, "message": "API Key 校验未通过"})
+        resp.status_code = 401
+        resp.headers.update(cors_headers)
+        return resp
+
+    payload = request.get_json(silent=True) or request.form.to_dict() or {}
+    code, msg, item = MikanManager().add_or_update_from_mikan(payload)
+    resp = make_response({
+        "code": code,
+        "success": code == 0,
+        "message": msg,
+        "data": item or {},
+    })
+    resp.headers.update(cors_headers)
+    return resp
 
 
 # 自定义订阅页面

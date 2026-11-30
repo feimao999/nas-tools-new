@@ -1034,16 +1034,19 @@ class TestV40SlimmingAndCompatibility(unittest.TestCase):
             pro_user_mod = importlib.import_module("web.backend.pro_user")
             self.assertNotIn("探索", pro_user_mod.MENU_CONF)
             self.assertNotIn("站点管理", pro_user_mod.MENU_CONF)
-            for kept in ("我的媒体库", "资源搜索", "订阅管理", "下载管理", "媒体整理", "服务", "系统设置"):
+            self.assertNotIn("资源搜索", pro_user_mod.MENU_CONF)
+            for kept in ("我的媒体库", "订阅管理", "下载管理", "媒体整理", "服务", "系统设置"):
                 self.assertIn(kept, pro_user_mod.MENU_CONF)
+            sub_pages = [item["page"] for item in pro_user_mod.MENU_CONF["订阅管理"]["list"]]
+            self.assertIn("mikan_rss", sub_pages)
 
-            # 模拟旧数据库子用户仍带有 "探索,站点管理" 权限字段，不应抛 KeyError
+            # 模拟旧数据库子用户仍带有 "探索,资源搜索,站点管理" 权限字段，不应抛 KeyError
             legacy_user = pro_user_mod.ProUser({
                 "id": 2,
                 "admin": 0,
                 "name": "sub",
                 "password": "xyz",
-                "pris": "我的媒体库,探索,站点管理,订阅管理,媒体整理",
+                "pris": "我的媒体库,资源搜索,探索,站点管理,订阅管理,媒体整理",
                 "level": 2,
                 "search": 0,
             })
@@ -1172,6 +1175,261 @@ class TestTavilyFallbackAndGeminiSafety(unittest.TestCase):
             # 原生联网成功时，绝不消耗 Tavily 额度
             self.assertEqual(len(calls), 1)
             self.assertNotIn("tavily.com", calls[0])
+
+
+class TestMikanSubscriptionManager(unittest.TestCase):
+    def _load_mikan_manager(self):
+        import importlib
+
+        store = {}
+
+        class FakeSystemConfig:
+            def get(self, key):
+                return store.get(key)
+
+            def set(self, key, val):
+                store[key] = val
+
+        class FakeScheduler:
+            instances = []
+
+            def __init__(self, **kwargs):
+                self.jobs = []
+                self.started = False
+                FakeScheduler.instances.append(self)
+
+            def add_job(self, **kwargs):
+                self.jobs.append(kwargs)
+
+            def start(self):
+                self.started = True
+
+            def remove_all_jobs(self):
+                self.jobs.clear()
+
+            def shutdown(self, wait=False):
+                self.started = False
+
+        class FakeMetaInfo:
+            def __init__(self, title="", mtype=None):
+                self.title = title
+                self.type = mtype
+                self.tmdb_info = {}
+                self.begin_season = None
+                self.begin_episode = None
+                self.end_episode = None
+                self.enclosure = ""
+
+            def set_torrent_info(self, **kwargs):
+                self.enclosure = kwargs.get("enclosure", "")
+
+        apscheduler_pkg = types.ModuleType("apscheduler")
+        apscheduler_exec = types.ModuleType("apscheduler.executors.pool")
+        apscheduler_exec.ThreadPoolExecutor = lambda n: n
+        apscheduler_bg = types.ModuleType("apscheduler.schedulers.background")
+        apscheduler_bg.BackgroundScheduler = FakeScheduler
+
+        lxml_mod = types.ModuleType("lxml")
+        lxml_mod.etree = MagicMock()
+
+        app_conf_mod = types.ModuleType("app.conf")
+        app_conf_mod.SystemConfig = FakeSystemConfig
+
+        dl_instance = MagicMock()
+        dl_instance.download.return_value = (None, True, "ok")
+        app_dl_mod = types.ModuleType("app.downloader")
+        app_dl_mod.Downloader = lambda: dl_instance
+
+        rss_instance = MagicMock()
+        rss_instance.is_rssd_by_enclosure.return_value = False
+        rss_instance.parse_rssxml.return_value = []
+
+        media_instance = MagicMock()
+        media_instance.get_media_info.side_effect = lambda title="", mtype=None: FakeMetaInfo(title=title, mtype=mtype)
+        app_media_mod = types.ModuleType("app.media")
+        app_media_mod.Media = lambda: media_instance
+
+        app_meta_mod = types.ModuleType("app.media.meta")
+        app_meta_mod.MetaInfo = FakeMetaInfo
+
+        types_spec = importlib.util.spec_from_file_location(
+            "app.utils.types", str(ROOT_DIR / "app" / "utils" / "types.py")
+        )
+        real_types_mod = importlib.util.module_from_spec(types_spec)
+        types_spec.loader.exec_module(real_types_mod)
+
+        sys.modules["app.helper"].RssHelper = lambda: rss_instance
+        sys.modules["app.utils"].ExceptionUtils = MagicMock()
+        sys.modules["app.utils"].RequestUtils = MagicMock()
+        sys.modules["app.utils"].StringUtils = MagicMock(str_filesize=lambda s: f"{s}B")
+        Config.get_timezone = lambda self: "Asia/Shanghai"
+
+        sys.modules.pop("app.mikan", None)
+        with patch.dict(
+            sys.modules,
+            {
+                "apscheduler": apscheduler_pkg,
+                "apscheduler.executors.pool": apscheduler_exec,
+                "apscheduler.schedulers.background": apscheduler_bg,
+                "lxml": lxml_mod,
+                "app.conf": app_conf_mod,
+                "app.downloader": app_dl_mod,
+                "app.media": app_media_mod,
+                "app.media.meta": app_meta_mod,
+                "app.utils.types": real_types_mod,
+            },
+        ):
+            mikan_mod = importlib.import_module("app.mikan")
+            mgr = mikan_mod.MikanManager()
+            return mgr, dl_instance, rss_instance, FakeScheduler, real_types_mod
+
+    def test_add_or_update_default_off_and_preserve_filters(self):
+        mgr, _, _, FakeScheduler, types_mod = self._load_mikan_manager()
+        self.assertTrue(hasattr(types_mod.SystemConfigKey, "MikanSubscriptions"))
+        self.assertTrue(hasattr(types_mod.SystemConfigKey, "MikanDefaultSetting"))
+
+        # 默认新增后自动下载为关闭（enabled=False），不启动定时任务
+        code, _, item = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=583",
+            "name": "直至魔女消逝",
+            "subgroup_name": "ANi",
+            "poster": "https://mikanani.me/images/Bangumi/202504/poster.jpg",
+        })
+        self.assertEqual(code, 0)
+        self.assertFalse(item["enabled"])
+        self.assertEqual(item["bangumi_id"], "3599")
+        self.assertEqual(item["subgroup_id"], "583")
+        self.assertEqual(item["interval"], 120)
+        self.assertEqual(len(FakeScheduler.instances), 0)
+
+        # 配置过滤规则后，在蜜柑更换同一番剧的字幕组，应更新字幕组而保留过滤设置且不重复建卡
+        mgr.update_subscription({
+            "id": item["id"],
+            "format_filter": "mkv",
+            "quick_includes": ["chs_jpn", "1080p"],
+        })
+        code2, _, item2 = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=615",
+            "name": "直至魔女消逝",
+            "subgroup_name": "VCB-Studio",
+            "poster": "https://mikanani.me/images/Bangumi/202504/poster.jpg",
+        })
+        self.assertEqual(code2, 0)
+        self.assertEqual(len(mgr.get_subscriptions()), 1)
+        self.assertEqual(item2["subgroup_name"], "VCB-Studio")
+        self.assertEqual(item2["subgroup_id"], "615")
+        self.assertEqual(item2["format_filter"], "mkv")
+        self.assertEqual(item2["quick_includes"], ["chs_jpn", "1080p"])
+
+    def test_match_torrent_filter_and_cht_exclusion(self):
+        mgr, _, _, _, _ = self._load_mikan_manager()
+
+        # MKV + 简日双语 + 排除纯繁体
+        ok1, _ = mgr.match_torrent_filter(
+            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][简日双语][招募翻译].mkv",
+            format_filter="mkv",
+            quick_includes=["chs_jpn", "1080p"],
+            quick_excludes=["no_cht_only"],
+        )
+        self.assertTrue(ok1)
+
+        # MP4 被 MKV 过滤拦截
+        ok_mp4, reason_mp4 = mgr.match_torrent_filter(
+            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][简日双语].mp4",
+            format_filter="mkv",
+        )
+        self.assertFalse(ok_mp4)
+        self.assertIn("MKV", reason_mp4)
+
+        # 纯繁日被 no_cht_only 排除，但「简繁内封」不会被误杀
+        ok_cht, _ = mgr.match_torrent_filter(
+            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][繁日双语][BIG5].mkv",
+            quick_excludes=["no_cht_only"],
+        )
+        self.assertFalse(ok_cht)
+
+        ok_both, _ = mgr.match_torrent_filter(
+            "[LoliHouse] 直至魔女消逝 - 09 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕].mkv",
+            quick_excludes=["no_cht_only"],
+        )
+        self.assertTrue(ok_both)
+
+        # 自定义包含词与排除词
+        ok_custom, _ = mgr.match_torrent_filter(
+            "[VCB-Studio] Aru Majo ga Shinu Made [09][Ma10p_1080p][x265_flac].mkv",
+            custom_include="Ma10p",
+            custom_exclude="720p|SP",
+        )
+        self.assertTrue(ok_custom)
+
+    def test_same_episode_deduplication_and_independent_scheduler(self):
+        mgr, dl_instance, rss_instance, FakeScheduler, _ = self._load_mikan_manager()
+        mgr.save_default_settings({"default_enable_download": False, "global_interval_enable": True, "global_interval": 120})
+
+        _, _, sub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=583",
+            "name": "直至魔女消逝",
+            "subgroup_name": "LoliHouse",
+            "poster": "https://mikanani.me/images/p.jpg",
+        })
+        mgr.batch_action([sub["id"]], "enable")
+
+        # 开启全局间隔时，调度器仅注册 1 个 120 分钟全局任务 mikan_global_check
+        self.assertEqual(len(FakeScheduler.instances[-1].jobs), 1)
+        self.assertEqual(FakeScheduler.instances[-1].jobs[0]["id"], "mikan_global_check")
+        self.assertEqual(FakeScheduler.instances[-1].jobs[0]["minutes"], 120)
+
+        # 关闭全局间隔时，切换为每张订阅卡自己的独立间隔（如 60 分钟）
+        mgr.update_subscription({"id": sub["id"], "interval": 60})
+        mgr.save_default_settings({"global_interval_enable": False})
+        self.assertEqual(len(FakeScheduler.instances[-1].jobs), 1)
+        self.assertEqual(FakeScheduler.instances[-1].jobs[0]["id"], f"mikan_sub_{sub['id']}")
+        self.assertEqual(FakeScheduler.instances[-1].jobs[0]["minutes"], 60)
+
+        # 模拟同一期 RSS 同时出现第 09 集的两个版本（简日内嵌 + 简繁内封），只应下载 1 次 S01E09！
+        rss_instance.parse_rssxml.return_value = [
+            {
+                "title": "[字幕组] 直至魔女消逝 - 09 [1080p][简日内嵌].mkv",
+                "enclosure": "https://mikanani.me/Download/ep09_v1.torrent",
+                "link": "https://mikanani.me/Home/Episode/1",
+                "size": 524288000,
+            },
+            {
+                "title": "[字幕组] 直至魔女消逝 - 09v2 [1080p][简繁内封].mkv",
+                "enclosure": "https://mikanani.me/Download/ep09_v2.torrent",
+                "link": "https://mikanani.me/Home/Episode/2",
+                "size": 624288000,
+            },
+            {
+                "title": "[字幕组] 直至魔女消逝 [10][1080p][简日内嵌].mkv",
+                "enclosure": "https://mikanani.me/Download/ep10.torrent",
+                "link": "https://mikanani.me/Home/Episode/3",
+                "size": 534288000,
+            },
+        ]
+        code, dl_cnt, _ = mgr.check_one(sub["id"])
+        self.assertEqual(code, 0)
+        self.assertEqual(dl_cnt, 2)
+        self.assertEqual(dl_instance.download.call_count, 2)
+        updated = mgr.get_subscription(sub["id"])
+        self.assertEqual(updated["downloaded_episodes"], ["S01E09", "S01E10"])
+
+        # 再次执行检查：第 09、10 集均已记录，绝不重复下载
+        code2, dl_cnt2, _ = mgr.check_one(sub["id"])
+        self.assertEqual(code2, 0)
+        self.assertEqual(dl_cnt2, 0)
+        self.assertEqual(dl_instance.download.call_count, 2)
+
+        # 校验各式字幕组命名集数提取（含 v2、100 干扰数字、中文方括号）
+        self.assertEqual(mgr.extract_episode_key("[LoliHouse] Mob Psycho 100 - 09 [WebRip 1080p].mkv"), "S01E09")
+        self.assertEqual(mgr.extract_episode_key("【幻樱字幕组】【4月新番】【直至魔女消逝】【09v2】【GB_MP4】.mp4"), "S01E09")
+
+        # 油猴脚本生成校验
+        script = mgr.build_userscript("http://192.168.0.15", "my-secret-key")
+        self.assertIn("http://192.168.0.15", script)
+        self.assertIn("my-secret-key", script)
+        self.assertIn("/api/v1/mikan/subscribe", script)
+        self.assertIn("+ NAStool", script)
 
 
 if __name__ == "__main__":

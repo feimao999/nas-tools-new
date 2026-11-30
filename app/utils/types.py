@@ -176,6 +176,9 @@ class SystemConfigKey(Enum):
     UserScraperConf = "UserScraperConf"
     # 索引站点
     UserIndexerSites = "UserIndexerSites"
+    # Mikan 订阅列表与默认设置
+    MikanSubscriptions = "MikanSubscriptions"
+    MikanDefaultSetting = "MikanDefaultSetting"
 
 # 处理进度Key字典
 class ProgressKey(Enum):

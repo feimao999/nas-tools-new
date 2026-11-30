@@ -26,8 +26,9 @@ export class LayoutNavbar extends CustomElement {
     this._is_update = false;
     this._is_expand = false;
     this.classList.add("navbar","navbar-vertical","navbar-expand-lg","lit-navbar-fixed","lit-navbar","lit-navbar-hide-scrollbar");
-    // 加载菜单
-    Golbal.get_cache_or_ajax("get_user_menus", "usermenus", {},
+    // 加载菜单（带上版本号后缀，确保升级容器后刷新页面立即生效最新菜单）
+    const menuCacheKey = "usermenus_" + (this.getAttribute("layout-appversion") || "");
+    Golbal.get_cache_or_ajax("get_user_menus", menuCacheKey, {},
       (ret) => {
         if (ret.code === 0) {
           this.navbar_list = ret.menus;
