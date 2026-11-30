@@ -121,12 +121,9 @@
             {{ SVG.history() }}
           </a>
           {% if Count > 0 %}
-          <button type="button" id="mikan_select_mode_btn" class="btn d-none d-sm-inline-block" onclick="toggle_mikan_select_mode()">
+          <button type="button" id="mikan_select_mode_btn" class="btn" onclick="toggle_mikan_select_mode()">
             {{ SVG.circle_check() }}
             批量选择
-          </button>
-          <button type="button" id="mikan_select_mode_btn_sm" class="btn d-sm-none btn-icon mikan-top-icon-btn" onclick="toggle_mikan_select_mode()" title="批量选择">
-            {{ SVG.circle_check() }}
           </button>
           {% endif %}
           <button type="button" id="mikan_bulb_btn" class="btn btn-icon mikan-top-icon-btn" onclick="toggle_mikan_bulb()" title="点击显示已隐藏的海报">
@@ -630,10 +627,10 @@
     var wrap = document.getElementById("mikan_wall_wrap");
     if (MIKAN_SELECT_MODE) {
       if (wrap) wrap.classList.add("select-mode");
-      $("#mikan_select_mode_btn, #mikan_select_mode_btn_sm").addClass("btn-azure");
+      $("#mikan_select_mode_btn").addClass("btn-azure");
     } else {
       if (wrap) wrap.classList.remove("select-mode");
-      $("#mikan_select_mode_btn, #mikan_select_mode_btn_sm").removeClass("btn-azure");
+      $("#mikan_select_mode_btn").removeClass("btn-azure");
       $(".mikan-select-box").prop("checked", false);
       $(".mikan-card").removeClass("is-selected");
     }
