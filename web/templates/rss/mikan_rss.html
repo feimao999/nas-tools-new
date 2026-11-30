@@ -14,6 +14,33 @@
     padding: 4px 6px;
     line-height: 1;
   }
+  .mikan-hidden-tag {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 5;
+    background: rgba(15, 23, 42, 0.75);
+    color: #fcc419;
+    border: 1px solid rgba(252, 196, 25, 0.55);
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    pointer-events: none;
+  }
+  #mikan_wall_wrap:not(.show-hidden) .mikan-card-is-hidden {
+    display: none !important;
+  }
+  #mikan_wall_wrap.show-hidden .mikan-card-is-hidden {
+    box-shadow: 0 0 0 2px rgba(245, 159, 0, 0.75);
+  }
+  .mikan-bulb-lit {
+    background-color: #f59f00 !important;
+    border-color: #f59f00 !important;
+    color: #ffffff !important;
+    box-shadow: 0 0 12px rgba(245, 159, 0, 0.6) !important;
+  }
   .mikan-preview-list {
     max-height: 300px;
     overflow-y: auto;
@@ -64,6 +91,23 @@
           <a href="javascript:navmenu('mikan_rss_history')" class="btn d-sm-none btn-icon" title="订阅历史">
             {{ SVG.history() }}
           </a>
+          <button type="button" id="mikan_bulb_btn" class="btn btn-icon" onclick="toggle_mikan_bulb()" title="点击显示已隐藏的海报">
+            <span id="mikan_bulb_icon_off">
+              <svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+                <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7"/>
+                <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
+                <path d="M9.7 17l4.6 0"/>
+              </svg>
+            </span>
+            <span id="mikan_bulb_icon_on" style="display:none;">
+              <svg xmlns="http://www.w3.org/2000/svg" class="icon" width="24" height="24" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="currentColor" stroke-linecap="round" stroke-linejoin="round">
+                <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+                <path d="M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7" fill="none"/>
+                <path d="M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3"/>
+              </svg>
+            </span>
+          </button>
         </div>
       </div>
     </div>
@@ -71,7 +115,7 @@
 </div>
 
 {% if Count > 0 %}
-  <div class="page-body">
+  <div class="page-body" id="mikan_wall_wrap">
     <div class="container-xl">
       <!-- 勾选海报后才浮现的紧凑批量操作栏 -->
       <div id="mikan_batch_toolbar" class="mb-3 p-2 px-3 bg-surface rounded-3 border align-items-center justify-content-between flex-wrap gap-2" style="display:none;">
@@ -88,6 +132,12 @@
           <button type="button" class="btn btn-secondary btn-sm" onclick="mikan_batch_action('disable')">
             {{ SVG.player_stop() }} 仅订阅
           </button>
+          <button type="button" class="btn btn-warning btn-sm" id="mikan_batch_hide_btn" onclick="mikan_batch_action('hide')">
+            隐藏
+          </button>
+          <button type="button" class="btn btn-outline-warning btn-sm" id="mikan_batch_unhide_btn" onclick="mikan_batch_action('unhide')" style="display:none;">
+            取消隐藏
+          </button>
           <button type="button" class="btn btn-azure btn-sm" onclick="mikan_batch_action('run')">
             {{ SVG.bolt() }} 立即检查
           </button>
@@ -100,12 +150,19 @@
         </div>
       </div>
 
-      <div class="d-grid gap-3 grid-rss-card align-items-start">
+      <div id="mikan_all_hidden_notice" style="display:none;">
+        {{ OOPS.nodatafound('当前订阅已隐藏', '所有 Mikan 订阅均处于隐藏状态，点击右上角灯泡图标即可显示。') }}
+      </div>
+
+      <div class="d-grid gap-3 grid-rss-card align-items-start" id="mikan_cards_grid">
         {% for Item in Items %}
-          <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card">
+          <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card {% if Item.hidden %}mikan-card-is-hidden{% endif %}" data-hidden="{{ '1' if Item.hidden else '0' }}">
             <div class="mikan-card-check" onclick="event.stopPropagation();">
-              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}" onchange="update_mikan_batch_toolbar()">
+              <input class="form-check-input m-0 align-middle mikan-select-box" type="checkbox" value="{{ Item.id }}" data-hidden="{{ '1' if Item.hidden else '0' }}" onchange="update_mikan_batch_toolbar()">
             </div>
+            {% if Item.hidden %}
+            <div class="mikan-hidden-tag">已隐藏</div>
+            {% endif %}
             <a class="text-decoration-none text-reset d-block" href="javascript:open_mikan_edit_modal('{{ Item.id }}')">
               <div class="text-center" style="overflow:hidden">
                 <custom-img img-class="w-100"
@@ -315,6 +372,10 @@
               <input class="form-check-input" type="checkbox" id="mikan_sub_auto_complete" checked>
               <span class="form-check-label">订阅完成后自动移入历史并删除</span>
             </label>
+            <label class="form-check m-0">
+              <input class="form-check-input" type="checkbox" id="mikan_sub_hidden">
+              <span class="form-check-label">隐藏海报</span>
+            </label>
           </div>
           <button type="button" class="btn btn-outline-primary" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
             {{ SVG.filter() }} 过滤与实时预览选项
@@ -521,6 +582,52 @@
   var MIKAN_PREVIEW_LOADED = false;
   var MIKAN_GLOBAL_INTERVAL_ENABLED = {{ 'true' if DefaultSetting.global_interval_enable else 'false' }};
   var MIKAN_ORIG_SERVER_URL = {{ MikanServerUrl|tojson }};
+  var MIKAN_SHOW_HIDDEN = !!window._mikanKeepBulbOnOnce;
+  window._mikanKeepBulbOnOnce = false;
+
+  function apply_mikan_bulb_state() {
+    var wrap = document.getElementById("mikan_wall_wrap");
+    var btn = document.getElementById("mikan_bulb_btn");
+    var iconOff = document.getElementById("mikan_bulb_icon_off");
+    var iconOn = document.getElementById("mikan_bulb_icon_on");
+    var hiddenCount = $(".mikan-card-is-hidden").length;
+    var totalCount = $(".mikan-card").length;
+
+    if (MIKAN_SHOW_HIDDEN) {
+      if (wrap) wrap.classList.add("show-hidden");
+      if (btn) {
+        btn.classList.add("mikan-bulb-lit");
+        btn.title = "灯泡已点亮（正显示 " + hiddenCount + " 项隐藏海报），点击关闭恢复隐藏";
+      }
+      if (iconOff) iconOff.style.display = "none";
+      if (iconOn) iconOn.style.display = "inline";
+      $("#mikan_all_hidden_notice").hide();
+      $("#mikan_cards_grid").show();
+    } else {
+      if (wrap) wrap.classList.remove("show-hidden");
+      if (btn) {
+        btn.classList.remove("mikan-bulb-lit");
+        btn.title = hiddenCount > 0 ? ("点击点亮显示已隐藏的海报（共 " + hiddenCount + " 项）") : "点击显示已隐藏的海报";
+      }
+      if (iconOff) iconOff.style.display = "inline";
+      if (iconOn) iconOn.style.display = "none";
+      // 关闭灯泡时自动取消已隐藏卡片上的勾选，防止误批量操作
+      $(".mikan-card-is-hidden .mikan-select-box").prop("checked", false);
+      if (totalCount > 0 && hiddenCount === totalCount) {
+        $("#mikan_all_hidden_notice").show();
+        $("#mikan_cards_grid").hide();
+      } else {
+        $("#mikan_all_hidden_notice").hide();
+        $("#mikan_cards_grid").show();
+      }
+    }
+    update_mikan_batch_toolbar();
+  }
+
+  function toggle_mikan_bulb() {
+    MIKAN_SHOW_HIDDEN = !MIKAN_SHOW_HIDDEN;
+    apply_mikan_bulb_state();
+  }
 
   function open_mikan_settings_modal() {
     $("#modal-mikan-settings").modal("show");
@@ -616,6 +723,7 @@
     $("#mikan_sub_recog").val("");
     $("#mikan_sub_enabled").prop("checked", {{ 'true' if DefaultSetting.default_enable_download else 'false' }});
     $("#mikan_sub_auto_complete").prop("checked", {{ 'true' if DefaultSetting.auto_complete_delete else 'false' }});
+    $("#mikan_sub_hidden").prop("checked", false);
     sync_mikan_enabled_label();
     $("#mikan_filter_format").val("");
     $(".mikan-quick-inc, .mikan-quick-exc").prop("checked", false);
@@ -664,6 +772,7 @@
       $("#mikan_sub_recog").val(d.recognization || "");
       $("#mikan_sub_enabled").prop("checked", !!d.enabled);
       $("#mikan_sub_auto_complete").prop("checked", d.auto_delete_on_complete !== false);
+      $("#mikan_sub_hidden").prop("checked", !!d.hidden);
       sync_mikan_enabled_label();
 
       $("#mikan_filter_format").val(d.format_filter || "");
@@ -917,6 +1026,7 @@
       recognization: $("#mikan_sub_recog").val(),
       enabled: $("#mikan_sub_enabled").prop("checked"),
       auto_delete_on_complete: $("#mikan_sub_auto_complete").prop("checked"),
+      hidden: $("#mikan_sub_hidden").prop("checked"),
       format_filter: $("#mikan_filter_format").val(),
       quick_includes: qInc,
       quick_excludes: qExc,
@@ -940,6 +1050,7 @@
     ajax_post("save_mikan_sub", payload, function (ret) {
       $("#mikan_save_btn").prop("disabled", false).text("保存");
       if (ret.code === 0) {
+        window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
         $("#modal-mikan-edit").modal("hide");
         window_history_refresh();
       } else {
@@ -998,15 +1109,33 @@
   }
 
   function update_mikan_batch_toolbar() {
-    var cnt = $(".mikan-select-box:checked").length;
+    var checked = $(".mikan-select-box:checked");
+    var cnt = checked.length;
     $("#mikan_selected_count").text(cnt);
     var bar = document.getElementById("mikan_batch_toolbar");
     if (!bar) return;
-    bar.style.display = cnt > 0 ? "flex" : "none";
+    if (cnt > 0) {
+      var hasVisibleItem = false;
+      var hasHiddenItem = false;
+      checked.each(function () {
+        if ($(this).attr("data-hidden") === "1") {
+          hasHiddenItem = true;
+        } else {
+          hasVisibleItem = true;
+        }
+      });
+      $("#mikan_batch_hide_btn").toggle(hasVisibleItem);
+      $("#mikan_batch_unhide_btn").toggle(hasHiddenItem);
+      bar.style.display = "flex";
+    } else {
+      bar.style.display = "none";
+    }
   }
 
   function mikan_select_all() {
-    var boxes = $(".mikan-select-box");
+    var boxes = MIKAN_SHOW_HIDDEN
+      ? $(".mikan-select-box")
+      : $(".mikan-card:not(.mikan-card-is-hidden) .mikan-select-box");
     var allChecked = boxes.length > 0 && boxes.filter(":checked").length === boxes.length;
     boxes.prop("checked", !allChecked);
     update_mikan_batch_toolbar();
@@ -1026,6 +1155,7 @@
     var runBatch = function () {
       ajax_post("batch_mikan_sub", { ids: ids, action: action }, function (ret) {
         if (ret.code === 0) {
+          window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
           window_history_refresh();
           if (action === "run") show_success_modal(ret.msg);
         } else {
@@ -1057,6 +1187,7 @@
     };
     ajax_post("save_mikan_default_setting", params, function (ret) {
       if (ret.code === 0) {
+        window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
         $("#modal-mikan-settings").modal("hide");
         window_history_refresh();
       } else {
@@ -1064,4 +1195,6 @@
       }
     });
   }
+
+  apply_mikan_bulb_state();
 </script>

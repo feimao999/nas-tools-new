@@ -1556,14 +1556,23 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         cal_items = mgr.get_calendar_mediainfos()
         self.assertEqual(cal_items, [{"id": "258055", "rssid": "", "season": 1, "name": "直至魔女消逝"}])
 
-        # 开启下载后推送第 01 集：由于开播首周 total=1 且尚未满 3 次检查，防误删保护生效，不应提前归档删除！
+        # 验证批量隐藏后从「订阅日历」自动移除，但后台追更下载完全照常运行；取消隐藏后恢复显示于订阅日历
+        mgr.batch_action([sub["id"]], "hide")
+        self.assertTrue(mgr.get_subscription(sub["id"])["hidden"])
+        self.assertEqual(mgr.get_calendar_mediainfos(), [])
+
+        # 开启下载后推送第 01 集（即使处于隐藏状态仍正常下载！）：由于开播首周 total=1 且尚未满 3 次检查，防误删保护生效，不应提前归档删除！
         mgr.batch_action([sub["id"]], "enable")
         rss_instance.parse_rssxml.return_value = [
             {"title": "[VCB-Studio] Aru Majo ga Shinu Made [01][1080p].mkv", "enclosure": "https://mikan/1.torrent", "size": 100}
         ]
-        mgr.check_one(sub["id"])
+        self.assertEqual(mgr.check_all_enabled(), 1)
         self.assertEqual(len(mgr.get_subscriptions()), 1)
         self.assertEqual(len(mgr.get_history()), 0)
+
+        mgr.batch_action([sub["id"]], "unhide")
+        self.assertFalse(mgr.get_subscription(sub["id"])["hidden"])
+        self.assertEqual(len(mgr.get_calendar_mediainfos()), 1)
 
         # 2. 未满 1 周时不重复刷集数；满第 1 周执行第 2 次检查，满第 2 周执行第 3 次检查，第 3 周起永久停止！
         cur_sub = mgr.get_subscription(sub["id"])

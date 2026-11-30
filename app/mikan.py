@@ -168,10 +168,12 @@ class MikanManager:
 
     def get_calendar_mediainfos(self) -> list:
         """
-        返回所有已识别 TMDB 编号的 Mikan 订阅（含「仅订阅」与「订阅和下载」），供「订阅日历」与 iCal 展示当月播出排期
+        返回所有未隐藏且已识别 TMDB 编号的 Mikan 订阅（含「仅订阅」与「订阅和下载」），供「订阅日历」与 iCal 展示当月播出排期
         """
         items = []
         for sub in self.get_subscriptions():
+            if sub.get("hidden"):
+                continue
             tmdbid = str(sub.get("tmdbid") or "").strip()
             if not tmdbid or not tmdbid.isdigit():
                 continue
@@ -275,6 +277,7 @@ class MikanManager:
             "tmdb_ep_check_count": cls._safe_nonneg_int(item.get("tmdb_ep_check_count"), 0),
             "next_tmdb_ep_check_ts": cls._safe_nonneg_int(item.get("next_tmdb_ep_check_ts"), 0),
             "auto_delete_on_complete": cls._to_bool(item.get("auto_delete_on_complete", True)),
+            "hidden": cls._to_bool(item.get("hidden", False)),
             "enabled": cls._to_bool(item.get("enabled", False)),
             "interval": cls._safe_interval(item.get("interval"), 120),
             "format_filter": str(item.get("format_filter") or "").strip().lower(),
@@ -919,6 +922,8 @@ class MikanManager:
                 cur["quick_excludes"] = list(qe)
             if "enabled" in data:
                 cur["enabled"] = self._to_bool(data.get("enabled"))
+            if "hidden" in data:
+                cur["hidden"] = self._to_bool(data.get("hidden"))
             if "auto_delete_on_complete" in data:
                 cur["auto_delete_on_complete"] = self._to_bool(data.get("auto_delete_on_complete"))
             if "interval" in data and data.get("interval") is not None:
@@ -969,6 +974,10 @@ class MikanManager:
                         s["enabled"] = True
                     elif action == "disable":
                         s["enabled"] = False
+                    elif action == "hide":
+                        s["hidden"] = True
+                    elif action == "unhide":
+                        s["hidden"] = False
                     elif action == "run":
                         run_ids.append(s.get("id"))
                     elif action == "clear_history":
@@ -981,6 +990,10 @@ class MikanManager:
         if action in ("enable", "disable"):
             self.reload_scheduler()
             return 0, "批量更新状态成功"
+        if action == "hide":
+            return 0, f"已隐藏选中的 {len(id_set)} 项订阅"
+        if action == "unhide":
+            return 0, f"已取消隐藏选中的 {len(id_set)} 项订阅"
         if action == "clear_history":
             return 0, "已清空选中项的已下载集数记录"
         if action == "run":
