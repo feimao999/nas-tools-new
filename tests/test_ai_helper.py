@@ -1282,6 +1282,13 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         real_types_mod = importlib.util.module_from_spec(types_spec)
         types_spec.loader.exec_module(real_types_mod)
 
+        commons_spec = importlib.util.spec_from_file_location(
+            "app.utils.commons", str(ROOT_DIR / "app" / "utils" / "commons.py")
+        )
+        real_commons_mod = importlib.util.module_from_spec(commons_spec)
+        commons_spec.loader.exec_module(real_commons_mod)
+        real_commons_mod.INSTANCES.clear()
+
         sys.modules["app.helper"].RssHelper = lambda: rss_instance
         sys.modules["app.utils"].ExceptionUtils = MagicMock()
         sys.modules["app.utils"].RequestUtils = MagicMock()
@@ -1301,10 +1308,15 @@ class TestMikanSubscriptionManager(unittest.TestCase):
                 "app.media": app_media_mod,
                 "app.media.meta": app_meta_mod,
                 "app.utils.types": real_types_mod,
+                "app.utils.commons": real_commons_mod,
             },
         ):
             mikan_mod = importlib.import_module("app.mikan")
+            # 验证真实 @singleton 行为：MikanManager 本身是工厂函数，必须通过 MikanManager() 实例调用方法
+            self.assertTrue(callable(mikan_mod.MikanManager))
+            self.assertFalse(hasattr(mikan_mod.MikanManager, "build_userscript"))
             mgr = mikan_mod.MikanManager()
+            self.assertIs(mgr, mikan_mod.MikanManager())
             return mgr, dl_instance, rss_instance, media_instance, FakeMetaInfo, FakeScheduler, real_types_mod
 
     def test_add_or_update_default_off_and_preserve_filters(self):

@@ -1066,7 +1066,7 @@ def mikan_rss():
     app_domain = str(raw_domain if raw_domain is not None else "").strip().rstrip("/")
     server_url = app_domain if app_domain else request.host_url.rstrip("/")
     api_key = mgr.get_or_init_api_key()
-    UserscriptTemplate = MikanManager.build_userscript(server_url=server_url, api_key=api_key)
+    UserscriptTemplate = mgr.build_userscript(server_url=server_url, api_key=api_key)
     return render_template("rss/mikan_rss.html",
                            Items=Items,
                            Count=len(Items),
@@ -1099,7 +1099,7 @@ def mikan_userscript():
     req_origin = str(request.args.get("origin") or "").strip().rstrip("/")
     server_url = req_origin or app_domain or request.host_url.rstrip("/")
     api_key = mgr.get_or_init_api_key()
-    script_text = MikanManager.build_userscript(server_url=server_url, api_key=api_key)
+    script_text = mgr.build_userscript(server_url=server_url, api_key=api_key)
     resp = Response(script_text, mimetype="text/javascript; charset=utf-8")
     if request.args.get("download") == "1":
         resp.headers["Content-Disposition"] = "attachment; filename=nastool-mikan.user.js"

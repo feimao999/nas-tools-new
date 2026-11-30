@@ -5471,12 +5471,13 @@ class WebAction:
 
     @staticmethod
     def __get_mikan_userscript(data):
+        mgr = MikanManager()
         origin = str((data or {}).get("origin") or "").strip().rstrip("/")
         if not origin:
             raw_domain = (Config().get_config("app") or {}).get("domain")
             origin = str(raw_domain if raw_domain is not None else "").strip().rstrip("/") or "http://127.0.0.1:3000"
-        api_key = MikanManager().get_or_init_api_key()
-        script = MikanManager.build_userscript(origin, api_key)
+        api_key = mgr.get_or_init_api_key()
+        script = mgr.build_userscript(origin, api_key)
         return {"code": 0, "script": script}
 
     @staticmethod
