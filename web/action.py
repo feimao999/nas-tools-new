@@ -253,6 +253,7 @@ class WebAction:
             "save_mikan_default_setting": self.__save_mikan_default_setting,
             "get_mikan_userscript": self.__get_mikan_userscript,
             "rescrape_mikan_tmdb": self.__rescrape_mikan_tmdb,
+            "get_mikan_tmdb_episodes": self.__get_mikan_tmdb_episodes,
             "mark_mikan_item_state": self.__mark_mikan_item_state,
             "download_mikan_item": self.__download_mikan_item,
             "delete_mikan_history": self.__delete_mikan_history,
@@ -5491,6 +5492,18 @@ class WebAction:
         season = (data or {}).get("season")
         code, msg, item = MikanManager().rescrape_subscription_tmdb(sub_id=sub_id, tmdbid=tmdbid, season=season)
         return {"code": code, "msg": msg, "item": item}
+
+    @staticmethod
+    def __get_mikan_tmdb_episodes(data):
+        payload = data or {}
+        mgr = MikanManager()
+        code, msg, res_data = mgr.get_tmdb_episode_table(
+            tmdbid=str(payload.get("tmdbid") or "").strip(),
+            season=payload.get("season"),
+            sub_id=str(payload.get("id") or "").strip(),
+            force_refresh=mgr._to_bool(payload.get("force_refresh", False)),
+        )
+        return {"code": code, "msg": msg, "data": res_data}
 
     @staticmethod
     def __mark_mikan_item_state(data):

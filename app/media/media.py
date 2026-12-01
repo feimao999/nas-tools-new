@@ -37,8 +37,10 @@ class Media:
     openai = None
     _season_ep_cache = {}       # (str(tmdbid), int(season)) -> (expire_ts, [ep_dicts_asc])，短缓存 6 小时
     _cour_offset_cache = {}     # (str(tmdbid), int(sub_season)) -> (expire_ts, int_offset)，成功结果长缓存 90 天
+    _tmdb_detail_cache = {}     # TMDB 详情与季分集响应内存缓存（6小时有效，避免多集转移中英文切换反复请求与刷屏日志）
     _SEASON_EP_TTL = 6 * 3600
     _COUR_OFFSET_TTL = 90 * 86400
+    _TMDB_DETAIL_TTL = 6 * 3600
     _rmt_match_mode = None
     _search_keyword = None
     _search_tmdbweb = None
@@ -1855,10 +1857,25 @@ class Media:
         if not self.movie:
             return {}
         try:
+            lang_key = str(getattr(self.tmdb, "language", "") or "")
+            app_key = str(append_to_response or "")
+            cache_key = ("movie", str(tmdbid), lang_key, app_key)
+            now = time.time()
+            cached = self._tmdb_detail_cache.get(cache_key)
+            if not cached and not app_key:
+                cached = self._tmdb_detail_cache.get(("movie", str(tmdbid), lang_key, "all"))
+            if cached and cached[0] > now and isinstance(cached[1], dict):
+                return dict(cached[1])
+
             log.info("【Meta】正在查询TMDB电影：%s ..." % tmdbid)
             tmdbinfo = self.movie.details(tmdbid, append_to_response)
             if tmdbinfo:
                 log.info(f"【Meta】{tmdbid} 查询结果：{tmdbinfo.get('title')}")
+                if isinstance(tmdbinfo, dict):
+                    if len(self._tmdb_detail_cache) >= 512:
+                        self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
+                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
+                    return dict(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))
@@ -2032,10 +2049,25 @@ class Media:
         if not self.tv:
             return {}
         try:
+            lang_key = str(getattr(self.tmdb, "language", "") or "")
+            app_key = str(append_to_response or "")
+            cache_key = ("tv", str(tmdbid), lang_key, app_key)
+            now = time.time()
+            cached = self._tmdb_detail_cache.get(cache_key)
+            if not cached and not app_key:
+                cached = self._tmdb_detail_cache.get(("tv", str(tmdbid), lang_key, "all"))
+            if cached and cached[0] > now and isinstance(cached[1], dict):
+                return dict(cached[1])
+
             log.info("【Meta】正在查询TMDB电视剧：%s ..." % tmdbid)
             tmdbinfo = self.tv.details(tmdbid, append_to_response)
             if tmdbinfo:
                 log.info(f"【Meta】{tmdbid} 查询结果：{tmdbinfo.get('name')}")
+                if isinstance(tmdbinfo, dict):
+                    if len(self._tmdb_detail_cache) >= 512:
+                        self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
+                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
+                    return dict(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))
@@ -2108,12 +2140,40 @@ class Media:
         if not self.tv:
             return {}
         try:
+            lang_key = str(getattr(self.tmdb, "language", "") or "") if self.tmdb else ""
+            cache_key = ("tv_season", str(tmdbid), int(season), lang_key)
+            now = time.time()
+            cached = self._tmdb_detail_cache.get(cache_key)
+            if cached and cached[0] > now and isinstance(cached[1], dict):
+                return dict(cached[1])
+
             log.info("【Meta】正在查询TMDB电视剧：%s，季：%s ..." % (tmdbid, season))
             tmdbinfo = self.tv.season_details(tmdbid, season)
+            if isinstance(tmdbinfo, dict) and tmdbinfo:
+                if len(self._tmdb_detail_cache) >= 512:
+                    self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
+                self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
+                return dict(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))
             return {}
+
+    def clear_tmdb_detail_cache(self, tmdbid=None):
+        """
+        清理指定或全部 TMDB 详情与季分集缓存（供手动重新拉取或周常刷新时获取最新数据）
+        """
+        if tmdbid is None:
+            self._tmdb_detail_cache.clear()
+            self._season_ep_cache.clear()
+            return
+        tid = str(tmdbid).strip()
+        if not tid:
+            return
+        for k in [k for k in list(self._tmdb_detail_cache.keys()) if len(k) >= 2 and str(k[1]) == tid]:
+            self._tmdb_detail_cache.pop(k, None)
+        for k in [k for k in list(self._season_ep_cache.keys()) if len(k) >= 1 and str(k[0]) == tid]:
+            self._season_ep_cache.pop(k, None)
 
     def get_tmdb_tv_seasons_byid(self, tmdbid):
         """
@@ -2535,15 +2595,18 @@ class Media:
 
     def get_tmdb_en_title(self, media_info):
         """
-        获取TMDB的英文名称
+        获取TMDB的英文名称（查询后自动恢复默认语言，防止污染后续中文季集刮削缓存）
         """
-        en_info = self.get_tmdb_info(mtype=media_info.type,
-                                     tmdbid=media_info.tmdb_id,
-                                     language="en",
-                                     chinese=False)
-        if en_info:
-            return en_info.get("title") if media_info.type == MediaType.MOVIE else en_info.get("name")
-        return None
+        try:
+            en_info = self.get_tmdb_info(mtype=media_info.type,
+                                         tmdbid=media_info.tmdb_id,
+                                         language="en",
+                                         chinese=False)
+            if en_info:
+                return en_info.get("title") if media_info.type == MediaType.MOVIE else en_info.get("name")
+            return None
+        finally:
+            self.__set_language(None)
 
     def get_episode_title(self, media_info, language=None):
         """

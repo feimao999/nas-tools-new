@@ -568,6 +568,7 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
 
     def setUp(self):
         self.Media._ai_mem_cache.clear()
+        self.Media._tmdb_detail_cache.clear()
         Config.laboratory_cfg = {"chatgpt_enable": True}
         Config.openai_cfg = {
             "provider": "gemini",
@@ -2260,6 +2261,119 @@ class TestMikanSubscriptionManager(unittest.TestCase):
 
         Config.laboratory_cfg = {}
         Config.openai_cfg = {}
+
+    def test_v421_tmdb_detail_cache_batch_offset_and_ep_table(self):
+        # 1. 验证 Media 层 TMDB 详情与季分集缓存（消除多集转移 12 连刷日志与语言切换重复请求）
+        media_cls, mtype_cls = _load_media_class()
+        m = media_cls()
+        m._tmdb_detail_cache.clear()
+        m._season_ep_cache.clear()
+        m._default_language = "zh"
+        m.tmdb = MagicMock()
+        m.tmdb.language = "zh"
+        m.tv = MagicMock()
+        m.movie = MagicMock()
+
+        def fake_tv_details(tmdbid, append_to_response=""):
+            if m.tmdb.language == "en":
+                return {"id": int(tmdbid), "name": "Once Upon a Witch's Death", "original_language": "ja"}
+            return {"id": int(tmdbid), "name": "直至魔女消逝", "original_language": "ja", "seasons": [{"season_number": 1, "episode_count": 12}]}
+
+        m.tv.details.side_effect = fake_tv_details
+        m.tv.season_details.return_value = {
+            "id": 991,
+            "season_number": 1,
+            "episodes": [{"episode_number": 5, "name": "第5集", "air_date": "2025-04-29"}],
+        }
+
+        # 模拟 12 集目录批量识别：连续调用 12 次 get_tmdb_info，仅首次发起真实请求，后续 11 次全部命中缓存
+        for _ in range(12):
+            res_zh = m.get_tmdb_info(mtype=mtype_cls.TV, tmdbid=258055)
+            self.assertEqual(res_zh["name"], "直至魔女消逝")
+        self.assertEqual(m.tv.details.call_count, 1)
+
+        # 调用 get_tmdb_en_title 查询英文名后，必须自动恢复 language="zh"，后续中文查询依然命中原缓存不重发请求
+        en_name = m.get_tmdb_en_title(MagicMock(type=mtype_cls.TV, tmdb_id=258055, org_string="test"))
+        self.assertEqual(en_name, "Once Upon a Witch's Death")
+        self.assertEqual(m.tmdb.language, "zh")
+        self.assertEqual(m.tv.details.call_count, 2)  # zh 1 次 + en 1 次
+        res_zh_again = m.get_tmdb_info(mtype=mtype_cls.TV, tmdbid=258055)
+        self.assertEqual(res_zh_again["name"], "直至魔女消逝")
+        self.assertEqual(m.tv.details.call_count, 2)  # 仍为 2 次，未因英文查询破坏中文缓存
+
+        # 模拟 Scraper 同一季连续 4 次调用 get_tmdb_tv_season_detail：仅请求 1 次
+        for _ in range(4):
+            s_det = m.get_tmdb_tv_season_detail(tmdbid=258055, season=1)
+            self.assertEqual(len(s_det["episodes"]), 1)
+        self.assertEqual(m.tv.season_details.call_count, 1)
+
+        # 手动清理指定 tmdbid 缓存后可重新获取最新数据
+        m.clear_tmdb_detail_cache(258055)
+        m.get_tmdb_tv_season_detail(tmdbid=258055, season=1)
+        self.assertEqual(m.tv.season_details.call_count, 2)
+
+        # 2. 验证 Mikan 批量开关季集偏移 + TMDB 分集表可视化接口
+        mgr, _, _, media_instance, _, _, _ = self._load_mikan_manager()
+        _, _, sub_a = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=9101&subgroupid=101",
+            "name": "批量偏移测试A",
+            "tmdbid": "258055",
+            "enabled": False,
+        })
+        _, _, sub_b = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=9102&subgroupid=101",
+            "name": "批量偏移测试B",
+            "tmdbid": "258056",
+            "enabled": False,
+        })
+        # 预置一个缓存偏移量以验证批量禁用时会同步清空 cached_ep_offset
+        subs_raw = mgr.get_subscriptions()
+        for item_s in subs_raw:
+            if item_s["id"] == sub_a["id"]:
+                item_s["cached_ep_offset"] = {"src_season": 2, "target_season": 2, "delta": -12}
+        mgr._save_subscriptions(subs_raw)
+
+        b_code, b_msg = mgr.batch_action([sub_a["id"], sub_b["id"]], "disable_offset")
+        self.assertEqual(b_code, 0)
+        self.assertIn("禁用季集偏移", b_msg)
+        self.assertTrue(mgr.get_subscription(sub_a["id"])["disable_episode_offset"])
+        self.assertTrue(mgr.get_subscription(sub_b["id"])["disable_episode_offset"])
+        self.assertIsNone(mgr.get_subscription(sub_a["id"])["cached_ep_offset"])
+
+        e_code, e_msg = mgr.batch_action([sub_a["id"]], "enable_offset")
+        self.assertEqual(e_code, 0)
+        self.assertIn("恢复季集偏移", e_msg)
+        self.assertFalse(mgr.get_subscription(sub_a["id"])["disable_episode_offset"])
+        self.assertTrue(mgr.get_subscription(sub_b["id"])["disable_episode_offset"])
+
+        # 标记 S01E02 已下载，验证分集表可视化返回季排序（正片季升序 + S00 置底）与已下载高亮状态
+        mgr.mark_item_state(sub_id=sub_a["id"], action="mark_downloaded", enclosure="https://mikan/ep2.torrent", episode_key="S01E02")
+        media_instance.clear_tmdb_detail_cache = MagicMock()
+        media_instance.get_tmdb_info.return_value = {
+            "id": 258055,
+            "name": "直至魔女消逝",
+            "seasons": [
+                {"season_number": 0, "name": "特别篇", "episode_count": 2, "air_date": "2025-05-01"},
+                {"season_number": 2, "name": "第 2 季", "episode_count": 12, "air_date": "2026-04-01"},
+                {"season_number": 1, "name": "第 1 季", "episode_count": 12, "air_date": "2025-04-01"},
+            ],
+        }
+        media_instance.get_tmdb_tv_season_detail = MagicMock(return_value={
+            "season_number": 1,
+            "episodes": [
+                {"episode_number": 2, "name": "第二话 魔女的学徒", "air_date": "2025-04-08", "overview": "第2集简介"},
+                {"episode_number": 1, "name": "第一话 余命一年的诅咒", "air_date": "2025-04-01", "overview": "第1集简介"},
+            ],
+        })
+
+        t_code, _, t_data = mgr.get_tmdb_episode_table(tmdbid="258055", season=1, sub_id=sub_a["id"], force_refresh=True)
+        self.assertEqual(t_code, 0)
+        media_instance.clear_tmdb_detail_cache.assert_called_once_with("258055")
+        self.assertEqual(t_data["show_name"], "直至魔女消逝")
+        self.assertEqual([s["season_number"] for s in t_data["seasons"]], [1, 2, 0])
+        self.assertEqual([ep["ep_code"] for ep in t_data["episodes"]], ["S01E01", "S01E02"])
+        self.assertFalse(t_data["episodes"][0]["downloaded"])
+        self.assertTrue(t_data["episodes"][1]["downloaded"])
 
 
 if __name__ == "__main__":

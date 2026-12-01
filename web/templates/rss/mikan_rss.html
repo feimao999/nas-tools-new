@@ -169,6 +169,12 @@
           <button type="button" class="btn btn-outline-warning btn-sm" id="mikan_batch_unhide_btn" onclick="mikan_batch_action('unhide')" style="display:none;">
             取消隐藏
           </button>
+          <button type="button" class="btn btn-purple btn-sm" id="mikan_batch_disable_off_btn" onclick="mikan_batch_action('disable_offset')">
+            禁用偏移
+          </button>
+          <button type="button" class="btn btn-outline-purple btn-sm" id="mikan_batch_enable_off_btn" onclick="mikan_batch_action('enable_offset')" style="display:none;">
+            启用偏移
+          </button>
           <button type="button" class="btn btn-azure btn-sm" onclick="mikan_batch_action('run')">
             {{ SVG.bolt() }} 立即检查
           </button>
@@ -189,7 +195,7 @@
         {% for Item in Items %}
           <div class="card card-link-pop p-0 overflow-hidden rounded-3 mikan-card {% if Item.hidden %}mikan-card-is-hidden{% endif %}" data-hidden="{{ '1' if Item.hidden else '0' }}">
             <div class="mikan-card-check" onclick="event.stopPropagation();">
-              <input class="form-check-input mikan-round-check mikan-select-box" type="checkbox" value="{{ Item.id }}" data-hidden="{{ '1' if Item.hidden else '0' }}" onchange="sync_card_selected_style(this); update_mikan_batch_toolbar();">
+              <input class="form-check-input mikan-round-check mikan-select-box" type="checkbox" value="{{ Item.id }}" data-hidden="{{ '1' if Item.hidden else '0' }}" data-disable-offset="{{ '1' if Item.disable_episode_offset else '0' }}" onchange="sync_card_selected_style(this); update_mikan_batch_toolbar();">
             </div>
             {% if Item.hidden %}
             <div class="mikan-hidden-tag">已隐藏</div>
@@ -243,6 +249,11 @@
                     {% if Item.subgroup_name %}
                       <span class="badge bg-cyan me-1 mb-1 text-wrap text-start" title="字幕组">
                         {{ Item.subgroup_name }}
+                      </span>
+                    {% endif %}
+                    {% if Item.disable_episode_offset %}
+                      <span class="badge bg-purple-lt me-1 mb-1" title="已禁用智能季集偏移换算">
+                        禁偏移
                       </span>
                     {% endif %}
                   </small>
@@ -299,7 +310,7 @@
           </div>
           <div class="col-md-3">
             <label class="form-label">季号</label>
-            <input type="number" min="1" class="form-control" id="mikan_sub_season" value="1">
+            <input type="number" min="1" class="form-control" id="mikan_sub_season" value="1" oninput="sync_mikan_apply_season_btn()">
           </div>
           <div class="col-md-3">
             <label class="form-label">
@@ -370,9 +381,45 @@
               <span class="form-check-label">禁用季集偏移</span>
             </label>
           </div>
-          <button type="button" class="btn btn-outline-primary" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
-            {{ SVG.filter() }} 过滤与实时预览选项
-          </button>
+          <div class="btn-list">
+            <button type="button" class="btn btn-outline-azure" id="mikan_toggle_tmdb_ep_btn" onclick="toggle_mikan_tmdb_ep_panel()">
+              {{ SVG.menu_2() }} TMDB 分集表
+            </button>
+            <button type="button" class="btn btn-outline-primary" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
+              {{ SVG.filter() }} 过滤与实时预览选项
+            </button>
+          </div>
+        </div>
+
+        <!-- 按需展开：TMDB 季与分集表可视化核对区 -->
+        <div id="mikan_tmdb_ep_panel" class="d-none border rounded p-3 mb-3 bg-surface-secondary">
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+            <h4 class="m-0 d-flex flex-wrap align-items-center gap-2">
+              <span>TMDB 分集表</span>
+              <span class="text-muted small fw-normal" id="mikan_tmdb_ep_header_sub"></span>
+            </h4>
+            <div class="btn-list">
+              <button type="button" class="btn btn-sm btn-outline-indigo" id="mikan_apply_tmdb_season_btn" style="display:none;" onclick="apply_viewed_tmdb_season()"></button>
+              <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary" id="mikan_open_tmdb_web_btn" style="display:none;">打开 TMDB 页</a>
+              <button type="button" class="btn btn-sm btn-ghost-primary" onclick="load_mikan_tmdb_episodes(null, true)">
+                {{ SVG.refresh() }} 刷新分集
+              </button>
+            </div>
+          </div>
+          <div id="mikan_tmdb_season_tabs" class="d-flex flex-wrap gap-2 mb-2"></div>
+          <div id="mikan_tmdb_ep_status" class="text-muted small mb-2"></div>
+          <div class="table-responsive border rounded bg-surface" style="max-height: 260px; overflow-y: auto;">
+            <table class="table table-vcenter table-sm card-table mb-0">
+              <thead>
+                <tr>
+                  <th class="w-1 text-nowrap">集号</th>
+                  <th>TMDB 分集标题</th>
+                  <th class="w-1 text-nowrap text-end">首播日期</th>
+                </tr>
+              </thead>
+              <tbody id="mikan_tmdb_ep_tbody"></tbody>
+            </table>
+          </div>
         </div>
 
         <!-- 第二步：点击「过滤与实时预览选项」后才展开并拉取真实种子列表 -->
@@ -826,12 +873,18 @@
       if (it.poster) $("#mikan_sub_poster").val(it.poster);
       $("#mikan_sub_total_ep").val(it.total_episodes || 0).data("manualDirty", "");
       $("#mikan_ep_check_hint").text("（周检 1/3）");
+      if (!$("#mikan_tmdb_ep_panel").hasClass("d-none")) {
+        load_mikan_tmdb_episodes(it.season || null, false);
+      }
     });
   }
 
   var MIKAN_MODAL_STATE_DIRTY = false;
   var MIKAN_NEW_DL_EPISODES = {};
   var MIKAN_NEW_DL_ENCLOSURES = {};
+  var MIKAN_TMDB_EP_LOADED = false;
+  var MIKAN_TMDB_EP_ACTIVE_SEASON = null;
+  var MIKAN_TMDB_SEASONS_CACHE = [];
 
   function reset_mikan_filter_panel() {
     MIKAN_PREVIEW_CACHE = [];
@@ -839,10 +892,160 @@
     MIKAN_MODAL_STATE_DIRTY = false;
     MIKAN_NEW_DL_EPISODES = {};
     MIKAN_NEW_DL_ENCLOSURES = {};
+    MIKAN_TMDB_EP_LOADED = false;
+    MIKAN_TMDB_EP_ACTIVE_SEASON = null;
+    MIKAN_TMDB_SEASONS_CACHE = [];
+    $("#mikan_tmdb_ep_panel").addClass("d-none");
+    $("#mikan_toggle_tmdb_ep_btn").html({{ (SVG.menu_2() ~ ' TMDB 分集表')|tojson }});
+    $("#mikan_tmdb_ep_header_sub").text("");
+    $("#mikan_tmdb_season_tabs").empty();
+    $("#mikan_tmdb_ep_status").text("");
+    $("#mikan_tmdb_ep_tbody").empty();
+    $("#mikan_apply_tmdb_season_btn, #mikan_open_tmdb_web_btn").hide();
     $("#mikan_filter_panel").addClass("d-none");
     $("#mikan_toggle_filter_btn").html({{ (SVG.filter() ~ ' 过滤与实时预览选项')|tojson }});
     $("#mikan_preview_tbody").empty();
     $("#mikan_preview_summary").text("");
+  }
+
+  function toggle_mikan_tmdb_ep_panel() {
+    var panel = $("#mikan_tmdb_ep_panel");
+    if (panel.hasClass("d-none")) {
+      panel.removeClass("d-none");
+      $("#mikan_toggle_tmdb_ep_btn").html({{ (SVG.chevron_up() ~ ' 收起分集表')|tojson }});
+      if (!MIKAN_TMDB_EP_LOADED) {
+        var initSea = parseInt($("#mikan_sub_season").val(), 10);
+        load_mikan_tmdb_episodes(isNaN(initSea) ? 1 : initSea, false);
+      }
+    } else {
+      panel.addClass("d-none");
+      $("#mikan_toggle_tmdb_ep_btn").html({{ (SVG.menu_2() ~ ' TMDB 分集表')|tojson }});
+    }
+  }
+
+  function sync_mikan_apply_season_btn() {
+    var btn = $("#mikan_apply_tmdb_season_btn");
+    if (MIKAN_TMDB_EP_ACTIVE_SEASON === null || MIKAN_TMDB_EP_ACTIVE_SEASON <= 0) {
+      btn.hide();
+      return;
+    }
+    var curFormSea = parseInt($("#mikan_sub_season").val(), 10) || 1;
+    var seaObj = null;
+    for (var i = 0; i < MIKAN_TMDB_SEASONS_CACHE.length; i++) {
+      if (MIKAN_TMDB_SEASONS_CACHE[i].season_number === MIKAN_TMDB_EP_ACTIVE_SEASON) {
+        seaObj = MIKAN_TMDB_SEASONS_CACHE[i];
+        break;
+      }
+    }
+    var epCnt = seaObj ? (seaObj.episode_count || 0) : 0;
+    if (MIKAN_TMDB_EP_ACTIVE_SEASON !== curFormSea) {
+      btn.text("设为订阅季 (第 " + MIKAN_TMDB_EP_ACTIVE_SEASON + " 季 / " + epCnt + " 集)").show();
+    } else {
+      btn.hide();
+    }
+  }
+
+  function apply_viewed_tmdb_season() {
+    if (MIKAN_TMDB_EP_ACTIVE_SEASON === null || MIKAN_TMDB_EP_ACTIVE_SEASON <= 0) return;
+    $("#mikan_sub_season").val(MIKAN_TMDB_EP_ACTIVE_SEASON);
+    for (var i = 0; i < MIKAN_TMDB_SEASONS_CACHE.length; i++) {
+      var s = MIKAN_TMDB_SEASONS_CACHE[i];
+      if (s.season_number === MIKAN_TMDB_EP_ACTIVE_SEASON && (s.episode_count || 0) > 0) {
+        $("#mikan_sub_total_ep").val(s.episode_count).data("manualDirty", "");
+        break;
+      }
+    }
+    sync_mikan_apply_season_btn();
+  }
+
+  function load_mikan_tmdb_episodes(targetSeason, forceRefresh) {
+    var subId = ($("#mikan_sub_id").val() || "").trim();
+    var tmdbid = ($("#mikan_sub_tmdbid").val() || "").trim();
+    if (!tmdbid || !/^\d+$/.test(tmdbid)) {
+      $("#mikan_tmdb_ep_header_sub").text("");
+      $("#mikan_tmdb_season_tabs").empty();
+      $("#mikan_apply_tmdb_season_btn, #mikan_open_tmdb_web_btn").hide();
+      $("#mikan_tmdb_ep_status").html('<span class="text-danger">请先在上方填写纯数字 TMDB 编号后再查看分集表</span>');
+      $("#mikan_tmdb_ep_tbody").empty();
+      return;
+    }
+    var sea = targetSeason;
+    if (sea === null || sea === undefined || sea === "") {
+      sea = MIKAN_TMDB_EP_ACTIVE_SEASON !== null
+        ? MIKAN_TMDB_EP_ACTIVE_SEASON
+        : (parseInt($("#mikan_sub_season").val(), 10) || 1);
+    }
+    $("#mikan_open_tmdb_web_btn").attr("href", "https://www.themoviedb.org/tv/" + encodeURIComponent(tmdbid)).show();
+    $("#mikan_tmdb_ep_status").text("正在读取 TMDB 分集表...");
+    $("#mikan_tmdb_ep_tbody").html('<tr><td colspan="3" class="text-muted text-center py-3">加载中...</td></tr>');
+
+    ajax_post("get_mikan_tmdb_episodes", {
+      id: subId,
+      tmdbid: tmdbid,
+      season: sea,
+      force_refresh: !!forceRefresh
+    }, function (ret) {
+      if (ret.code !== 0 || !ret.data) {
+        $("#mikan_tmdb_ep_status").html('<span class="text-danger">' + $("<div>").text(ret.msg || "查询 TMDB 分集表失败").html() + '</span>');
+        $("#mikan_tmdb_ep_tbody").empty();
+        return;
+      }
+      var d = ret.data;
+      MIKAN_TMDB_EP_LOADED = true;
+      MIKAN_TMDB_EP_ACTIVE_SEASON = d.active_season;
+      MIKAN_TMDB_SEASONS_CACHE = d.seasons || [];
+
+      var headerSub = d.show_name ? ("《" + d.show_name + "》 · TMDB #" + d.tmdbid) : ("TMDB #" + d.tmdbid);
+      $("#mikan_tmdb_ep_header_sub").text(headerSub);
+
+      var tabsHtml = "";
+      for (var i = 0; i < MIKAN_TMDB_SEASONS_CACHE.length; i++) {
+        var s = MIKAN_TMDB_SEASONS_CACHE[i];
+        var sNo = s.season_number;
+        var sCode = sNo === 0 ? "S00" : ("S" + (sNo < 10 ? "0" + sNo : sNo));
+        var isAct = sNo === d.active_season;
+        var btnCls = isAct ? "btn btn-sm btn-azure" : "btn btn-sm btn-outline-secondary";
+        var safeSName = $("<div>").text(s.name || "").html();
+        var airTip = s.air_date ? (' title="首播：' + $("<div>").text(s.air_date).html().replace(/"/g, "&quot;") + '"') : '';
+        tabsHtml += '<button type="button" class="' + btnCls + '"' + airTip + ' onclick="load_mikan_tmdb_episodes(' + sNo + ', false)">' +
+          sCode + ' · ' + safeSName + ' (' + (s.episode_count || 0) + '集)' +
+          '</button>';
+      }
+      $("#mikan_tmdb_season_tabs").html(tabsHtml);
+      sync_mikan_apply_season_btn();
+
+      var eps = d.episodes || [];
+      if (!eps.length) {
+        $("#mikan_tmdb_ep_status").html('<span class="text-warning">当前季在 TMDB 暂无分集条目</span>');
+        $("#mikan_tmdb_ep_tbody").html('<tr><td colspan="3" class="text-muted text-center py-3">暂无分集数据</td></tr>');
+        return;
+      }
+
+      var dlCnt = 0;
+      var rowsHtml = "";
+      for (var j = 0; j < eps.length; j++) {
+        var ep = eps[j];
+        var isDl = !!ep.downloaded || !!MIKAN_NEW_DL_EPISODES[ep.ep_code];
+        if (isDl) dlCnt++;
+        var epBadge = '<span class="badge bg-azure-lt">' + $("<div>").text(ep.ep_code).html() + '</span>';
+        var dlBadge = isDl ? '<span class="badge bg-green-lt ms-1">已下载</span>' : '';
+        var safeEpName = $("<div>").text(ep.name || "（暂无分集标题）").html();
+        var safeOverviewAttr = ep.overview ? (' title="' + $("<div>").text(ep.overview).html().replace(/"/g, "&quot;") + '"') : '';
+        var safeAir = $("<div>").text(ep.air_date || "-").html();
+        rowsHtml += '<tr' + safeOverviewAttr + '>' +
+          '<td class="w-1 text-nowrap">' + epBadge + dlBadge + '</td>' +
+          '<td>' + safeEpName + '</td>' +
+          '<td class="w-1 text-nowrap text-end text-muted small">' + safeAir + '</td>' +
+          '</tr>';
+      }
+      var curLabel = d.active_season === 0 ? "特别篇 (S00)" : ("第 " + d.active_season + " 季");
+      $("#mikan_tmdb_ep_status").html(
+        curLabel + ' 共 <strong>' + eps.length + '</strong> 集' +
+        (dlCnt > 0 ? (' · <span class="text-green">当前订阅已记录下载 ' + dlCnt + ' 集</span>') : '') +
+        ' <span class="text-muted">（悬停行可查看分集简介）</span>'
+      );
+      $("#mikan_tmdb_ep_tbody").html(rowsHtml);
+    }, true, false);
   }
 
   // 第二步：只有点击「过滤与实时预览选项」才展开面板并联网拉取 RSS 列表
@@ -1539,15 +1742,24 @@
     if (MIKAN_SELECT_MODE || cnt > 0) {
       var hasVisibleItem = false;
       var hasHiddenItem = false;
+      var hasOffsetEnabled = false;
+      var hasOffsetDisabled = false;
       checked.each(function () {
         if ($(this).attr("data-hidden") === "1") {
           hasHiddenItem = true;
         } else {
           hasVisibleItem = true;
         }
+        if ($(this).attr("data-disable-offset") === "1") {
+          hasOffsetDisabled = true;
+        } else {
+          hasOffsetEnabled = true;
+        }
       });
       $("#mikan_batch_hide_btn").toggle(cnt === 0 || hasVisibleItem);
       $("#mikan_batch_unhide_btn").toggle(hasHiddenItem);
+      $("#mikan_batch_disable_off_btn").toggle(cnt === 0 || hasOffsetEnabled);
+      $("#mikan_batch_enable_off_btn").toggle(hasOffsetDisabled);
       bar.style.display = "flex";
     } else {
       bar.style.display = "none";

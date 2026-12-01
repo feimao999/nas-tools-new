@@ -780,6 +780,8 @@ class MikanManager:
             return False
 
         try:
+            if hasattr(self.media, "clear_tmdb_detail_cache"):
+                self.media.clear_tmdb_detail_cache(tmdbid)
             tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdbid)
             if not tmdb_info or not tmdb_info.get("id"):
                 return False
@@ -1073,6 +1075,8 @@ class MikanManager:
         clean_id = str(tmdbid or "").strip()
         if not clean_id or not clean_id.isdigit():
             return 1, "请输入纯数字 TMDB 编号", None
+        if hasattr(self.media, "clear_tmdb_detail_cache"):
+            self.media.clear_tmdb_detail_cache(clean_id)
         scraped = self.scrape_tmdb_meta(tmdbid=clean_id, season=season)
         if not scraped.get("matched"):
             return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
@@ -1105,6 +1109,105 @@ class MikanManager:
                 self.purge_unused_poster_cache()
                 return 0, f"已从 TMDB 更新：《{updated_sub['name']}》", updated_sub
         return 0, f"已获取 TMDB 信息：《{scraped['name']}》", scraped
+
+    def get_tmdb_episode_table(self, tmdbid: str, season=None, sub_id: str = "", force_refresh: bool = False) -> tuple:
+        """
+        查询指定 TMDB 电视剧的所有季概览与当前指定季的完整分集表（集号、分集标题、首播日期、是否已下载），供订阅弹窗可视化核对
+        """
+        clean_id = str(tmdbid or "").strip()
+        if not clean_id or not clean_id.isdigit():
+            return 1, "请先填写有效的纯数字 TMDB 编号", None
+
+        if force_refresh and hasattr(self.media, "clear_tmdb_detail_cache"):
+            self.media.clear_tmdb_detail_cache(clean_id)
+
+        try:
+            tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=clean_id)
+        except Exception as e:
+            ExceptionUtils.exception_traceback(e)
+            tmdb_info = None
+        if not isinstance(tmdb_info, dict) or not tmdb_info.get("id"):
+            return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
+
+        regular_seasons = []
+        special_season = None
+        for s in (tmdb_info.get("seasons") or []):
+            if not isinstance(s, dict):
+                continue
+            try:
+                s_no = int(s.get("season_number"))
+            except (TypeError, ValueError):
+                continue
+            ep_cnt = self._safe_nonneg_int(s.get("episode_count"), 0)
+            s_item = {
+                "season_number": s_no,
+                "name": str(s.get("name") or (f"第 {s_no} 季" if s_no > 0 else "特别篇 (Specials)")),
+                "episode_count": ep_cnt,
+                "air_date": str(s.get("air_date") or ""),
+            }
+            if s_no == 0:
+                if ep_cnt > 0:
+                    special_season = s_item
+            elif s_no > 0:
+                regular_seasons.append(s_item)
+
+        regular_seasons.sort(key=lambda x: x["season_number"])
+        seasons_list = list(regular_seasons)
+        if special_season:
+            seasons_list.append(special_season)
+
+        active_season = None
+        if season is not None and str(season).strip() != "":
+            try:
+                cand_s = int(season)
+                if cand_s >= 0:
+                    active_season = cand_s
+            except (TypeError, ValueError):
+                active_season = None
+        if active_season is None:
+            active_season = regular_seasons[0]["season_number"] if regular_seasons else 1
+
+        try:
+            season_detail = self.media.get_tmdb_tv_season_detail(tmdbid=clean_id, season=active_season) or {}
+        except Exception as e:
+            ExceptionUtils.exception_traceback(e)
+            season_detail = {}
+
+        dl_eps = set()
+        sid = str(sub_id or "").strip()
+        if sid:
+            sub = self.get_subscription(sid)
+            if isinstance(sub, dict):
+                dl_eps = {str(x).strip().upper() for x in (sub.get("downloaded_episodes") or []) if str(x).strip()}
+
+        episodes_list = []
+        for ep in (season_detail.get("episodes") or []):
+            if not isinstance(ep, dict):
+                continue
+            try:
+                ep_no = int(ep.get("episode_number"))
+            except (TypeError, ValueError):
+                continue
+            if ep_no < 0:
+                continue
+            ep_code = f"S{active_season:02d}E{ep_no:02d}"
+            episodes_list.append({
+                "episode_number": ep_no,
+                "ep_code": ep_code,
+                "name": str(ep.get("name") or ""),
+                "air_date": str(ep.get("air_date") or ""),
+                "overview": str(ep.get("overview") or ""),
+                "downloaded": ep_code in dl_eps,
+            })
+        episodes_list.sort(key=lambda x: x["episode_number"])
+
+        return 0, "ok", {
+            "tmdbid": clean_id,
+            "show_name": str(tmdb_info.get("name") or tmdb_info.get("original_name") or ""),
+            "active_season": active_season,
+            "seasons": seasons_list,
+            "episodes": episodes_list,
+        }
 
     def update_subscription(self, data: dict) -> tuple:
         sub_id = str(data.get("id") or "").strip()
@@ -1248,6 +1351,11 @@ class MikanManager:
                         s["hidden"] = True
                     elif action == "unhide":
                         s["hidden"] = False
+                    elif action == "disable_offset":
+                        s["disable_episode_offset"] = True
+                        s["cached_ep_offset"] = None
+                    elif action == "enable_offset":
+                        s["disable_episode_offset"] = False
                     elif action == "run":
                         run_ids.append(s.get("id"))
                     elif action == "clear_history":
@@ -1266,6 +1374,10 @@ class MikanManager:
             return 0, f"已隐藏选中的 {len(id_set)} 项订阅"
         if action == "unhide":
             return 0, f"已取消隐藏选中的 {len(id_set)} 项订阅"
+        if action == "disable_offset":
+            return 0, f"已对选中的 {len(id_set)} 项订阅禁用季集偏移"
+        if action == "enable_offset":
+            return 0, f"已对选中的 {len(id_set)} 项订阅恢复季集偏移"
         if action == "clear_history":
             return 0, "已清空选中项的已下载集数与失败记录"
         if action == "run":
