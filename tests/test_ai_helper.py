@@ -1761,6 +1761,141 @@ class TestMikanSubscriptionManager(unittest.TestCase):
             self.assertEqual(Path(new_file).read_bytes(), b"v2_content")
             self.assertTrue(new_file.endswith("直至魔女消逝 - S01E05 - 第 5 集 - v2.mkv"))
 
+    def test_poster_disk_cache_cleanup_and_multi_version_episode_skipped(self):
+        import os
+        import tempfile
+
+        mgr, dl_instance, rss_instance, _, _, _, _ = self._load_mikan_manager()
+
+        with tempfile.TemporaryDirectory() as tmp_cfg_dir:
+            Config.get_config_path = lambda self=None: tmp_cfg_dir
+
+            fake_jpg_a = b"\xff\xd8\xff\xe0" + (b"A" * 160)
+            fake_png_b = b"\x89PNG\r\n\x1a\n" + (b"B" * 160)
+
+            def fake_get_res(url):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.text = ""
+                if "poster_a" in url:
+                    resp.content = fake_jpg_a
+                elif "poster_b" in url:
+                    resp.content = fake_png_b
+                else:
+                    resp.status_code = 404
+                    resp.content = b""
+                return resp
+
+            req_mock = MagicMock()
+            req_mock.get_res.side_effect = fake_get_res
+            mgr.cache_image_url.__globals__["RequestUtils"] = MagicMock(return_value=req_mock)
+
+            # 1. 新增订阅 A 与 B：自动缓存本地海报，且卡片使用 /mikan_img 本地接口
+            _, _, sub_a = mgr.add_or_update_from_mikan({
+                "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=5001&subgroupid=101",
+                "name": "测试番剧A",
+                "subgroup_name": "字幕组A",
+                "poster": "https://assets.fanart.tv/fanart/tv/poster_a.jpg",
+                "quick_includes": ["chs_cht_jpn", "soft_sub"],
+                "enabled": True,
+            })
+            _, _, sub_b = mgr.add_or_update_from_mikan({
+                "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=5002&subgroupid=102",
+                "name": "测试番剧B",
+                "subgroup_name": "字幕组B",
+                "poster": "https://mikanani.me/images/Bangumi/poster_b.png",
+                "total_episodes": 1,
+                "enabled": True,
+            })
+
+            self.assertTrue(sub_a["display_image"].startswith(f"/mikan_img?id={sub_a['id']}&h="))
+            self.assertTrue(mgr.has_cached_image(sub_a["image"]))
+            self.assertTrue(mgr.has_cached_image(sub_b["image"]))
+            cache_dir = mgr.get_poster_cache_dir()
+            self.assertEqual(len(os.listdir(cache_dir)), 2)
+
+            img_bytes_a, mime_a, etag_a, _ = mgr.get_cached_sub_image(sub_a["id"])
+            self.assertEqual(img_bytes_a, fake_jpg_a)
+            self.assertEqual(mime_a, "image/jpeg")
+            self.assertTrue(len(etag_a) >= 16)
+
+            img_bytes_b, mime_b, _, _ = mgr.get_cached_sub_image(sub_b["id"])
+            self.assertEqual(img_bytes_b, fake_png_b)
+            self.assertEqual(mime_b, "image/png")
+
+            # 2. 验证同集 3 版本（简繁日内封 / 繁日内嵌 / 简日内嵌）：
+            # 仅实际下载的「简繁日内封」标记 exact_downloaded=True（已下载），另外两个版本标记 exact_downloaded=False, episode_skipped=True（已跳过）！
+            rss_instance.parse_rssxml.return_value = [
+                {
+                    "title": "[字幕组A] 测试番剧A - 01 [简繁日内封][1080p]",
+                    "enclosure": "https://mikan/ep01_tri_soft.torrent",
+                    "size": 500,
+                },
+                {
+                    "title": "[字幕组A] 测试番剧A - 01 [繁日内嵌][1080p]",
+                    "enclosure": "https://mikan/ep01_cht_hard.torrent",
+                    "size": 450,
+                },
+                {
+                    "title": "[字幕组A] 测试番剧A - 01 [简日内嵌][1080p]",
+                    "enclosure": "https://mikan/ep01_chs_hard.torrent",
+                    "size": 450,
+                },
+                {
+                    "title": "[字幕组A] 测试番剧A - 02 [简繁日内封][1080p]",
+                    "enclosure": "https://mikan/ep02_tri_soft.torrent",
+                    "size": 500,
+                },
+                {
+                    "title": "[字幕组A] 测试番剧A - 02 [简日内嵌][1080p]",
+                    "enclosure": "https://mikan/ep02_chs_hard.torrent",
+                    "size": 450,
+                },
+            ]
+            # 先手动把第 02 集的「简繁日内封」标为已下载
+            m_code, m_msg, _ = mgr.mark_item_state(
+                sub_a["id"],
+                "mark_downloaded",
+                enclosure="https://mikan/ep02_tri_soft.torrent",
+                episode_key="S01E02",
+            )
+            self.assertEqual(m_code, 0)
+            self.assertIn("「已下载」", m_msg)
+            self.assertNotIn("已下载过", m_msg)
+
+            # 执行自动检查下载第 01 集
+            _, dl_cnt_a, _ = mgr.check_one(sub_a["id"])
+            self.assertEqual(dl_cnt_a, 1)
+
+            preview_a = {x["enclosure"]: x for x in mgr.fetch_rss_items(mgr.get_subscription(sub_a["id"]))}
+            # EP01：仅简繁日内封为 exact_downloaded，其余两版为 episode_skipped
+            self.assertTrue(preview_a["https://mikan/ep01_tri_soft.torrent"]["exact_downloaded"])
+            self.assertFalse(preview_a["https://mikan/ep01_tri_soft.torrent"]["episode_skipped"])
+            self.assertFalse(preview_a["https://mikan/ep01_cht_hard.torrent"]["exact_downloaded"])
+            self.assertTrue(preview_a["https://mikan/ep01_cht_hard.torrent"]["episode_skipped"])
+            self.assertFalse(preview_a["https://mikan/ep01_chs_hard.torrent"]["exact_downloaded"])
+            self.assertTrue(preview_a["https://mikan/ep01_chs_hard.torrent"]["episode_skipped"])
+            # EP02（手动标为已下）：同样仅点击的那一条为 exact_downloaded，同集另一版为 episode_skipped
+            self.assertTrue(preview_a["https://mikan/ep02_tri_soft.torrent"]["exact_downloaded"])
+            self.assertFalse(preview_a["https://mikan/ep02_chs_hard.torrent"]["exact_downloaded"])
+            self.assertTrue(preview_a["https://mikan/ep02_chs_hard.torrent"]["episode_skipped"])
+
+            # 3. 删除订阅 A -> 自动清理订阅 A 的本地海报缓存文件，保留订阅 B 的缓存文件
+            mgr.batch_action([sub_a["id"]], "delete")
+            self.assertFalse(mgr.has_cached_image(sub_a["image"]))
+            self.assertTrue(mgr.has_cached_image(sub_b["image"]))
+            self.assertEqual(len(os.listdir(cache_dir)), 1)
+
+            # 4. 订阅 B 下满完结自动归档至订阅历史 -> 自动清理订阅 B 的本地海报缓存文件，磁盘缓存归零！
+            rss_instance.parse_rssxml.return_value = [
+                {"title": "[字幕组B] 测试番剧B - 01 [1080p]", "enclosure": "https://mikan/b_ep01.torrent", "size": 300}
+            ]
+            _, dl_cnt_b, msg_b = mgr.check_one(sub_b["id"])
+            self.assertEqual(dl_cnt_b, 1)
+            self.assertIn("自动归档", msg_b)
+            self.assertFalse(mgr.has_cached_image(sub_b["image"]))
+            self.assertEqual(os.listdir(cache_dir), [])
+
 
 if __name__ == "__main__":
     unittest.main()

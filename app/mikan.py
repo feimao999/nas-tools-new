@@ -1,7 +1,10 @@
+import hashlib
+import os
 import re
+import tempfile
 import time
 import uuid
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from apscheduler.executors.pool import ThreadPoolExecutor
@@ -24,6 +27,8 @@ from app.utils.types import MediaType, SearchType, SystemConfigKey
 from config import Config
 
 _mikan_lock = Lock()
+_poster_locks_guard = Lock()
+_poster_locks = {}
 WEEK_SECONDS = 7 * 86400
 MAX_TMDB_EP_CHECKS = 3  # 共检查 3 次：订阅时第 1 次 + 接下来 2 个星期各 1 次
 MAX_DOWNLOAD_RETRIES = 3  # 同一条种子连续下载失败满 3 次后停止自动重试并标为「下载失败」
@@ -257,7 +262,18 @@ class MikanManager:
         season_num = cls._safe_positive_int(item.get("season"), 1)
         season_str = f"S{season_num:02d}"
         poster = str(item.get("poster") or "").strip()
-        image = str(item.get("image") or "").strip() or poster
+        if "s3.bmp.ovh" in poster:
+            poster = ""
+        image = str(item.get("image") or "").strip()
+        if "s3.bmp.ovh" in image:
+            image = ""
+        image = image or poster
+        card_img = image or poster
+        if cls._is_valid_remote_image(card_img):
+            img_hash = cls._image_url_hash(card_img)
+            display_image = f"/mikan_img?id={sub_id}&h={img_hash[:16]}"
+        else:
+            display_image = card_img
         total_ep = cls._safe_nonneg_int(item.get("total_episodes"), 0)
 
         raw_ep_vers = item.get("episode_versions")
@@ -307,6 +323,7 @@ class MikanManager:
             "season_str": season_str,
             "image": image,
             "poster": poster,
+            "display_image": display_image,
             "overview": str(item.get("overview") or "").strip(),
             "total_episodes": total_ep,
             "manual_total_episodes": cls._to_bool(item.get("manual_total_episodes", False)),
@@ -411,6 +428,196 @@ class MikanManager:
 
         return int(season_num), int(ep_count)
 
+    # -------------------- 本地海报磁盘缓存与自动清理 --------------------
+
+    @staticmethod
+    def _is_valid_remote_image(url: str) -> bool:
+        u = str(url or "").strip()
+        if not (u.startswith("http://") or u.startswith("https://")):
+            return False
+        if "s3.bmp.ovh" in u:
+            return False
+        return True
+
+    @staticmethod
+    def _image_url_hash(url: str) -> str:
+        return hashlib.sha256(str(url or "").strip().encode("utf-8")).hexdigest()[:32]
+
+    @classmethod
+    def get_image_etag(cls, url: str) -> str:
+        if not cls._is_valid_remote_image(url):
+            return ""
+        return cls._image_url_hash(url)
+
+    @staticmethod
+    def _detect_image_mime(data: bytes) -> str:
+        if not data:
+            return "image/jpeg"
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp"
+        if data.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+        return "image/jpeg"
+
+    def get_poster_cache_dir(self) -> str:
+        cfg_dir = ""
+        try:
+            cfg_dir = Config().get_config_path()
+        except Exception:
+            cfg_dir = ""
+        if isinstance(cfg_dir, str) and cfg_dir.strip():
+            cache_dir = os.path.join(cfg_dir.strip(), "mikan_posters")
+        else:
+            cache_dir = os.path.join(tempfile.gettempdir(), "nastool_mikan_posters")
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
+
+    def _poster_cache_filepath(self, url: str) -> str:
+        if not self._is_valid_remote_image(url):
+            return ""
+        return os.path.join(self.get_poster_cache_dir(), f"{self._image_url_hash(url)}.img")
+
+    def has_cached_image(self, url: str) -> bool:
+        path = self._poster_cache_filepath(url)
+        return bool(path and os.path.isfile(path) and os.path.getsize(path) > 64)
+
+    def cache_image_url(self, url: str) -> str:
+        """
+        将远程海报下载并持久化到 /config/mikan_posters/<hash>.img，供内网毫秒级秒读
+        """
+        clean_url = str(url or "").strip()
+        if not self._is_valid_remote_image(clean_url):
+            return ""
+        cache_path = self._poster_cache_filepath(clean_url)
+        if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 64:
+            return cache_path
+
+        url_hash = self._image_url_hash(clean_url)
+        with _poster_locks_guard:
+            item_lock = _poster_locks.setdefault(url_hash, Lock())
+
+        with item_lock:
+            if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 64:
+                return cache_path
+
+            proxy_candidates = [None]
+            try:
+                sys_proxies = Config().get_proxies()
+                if isinstance(sys_proxies, dict) and (sys_proxies.get("http") or sys_proxies.get("https")):
+                    proxy_candidates = [sys_proxies, None]
+            except Exception:
+                proxy_candidates = [None]
+
+            for px in proxy_candidates:
+                try:
+                    res = RequestUtils(proxies=px, timeout=10).get_res(clean_url)
+                    if not res or getattr(res, "status_code", None) != 200:
+                        continue
+                    raw_bytes = getattr(res, "content", None)
+                    if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) <= 64:
+                        continue
+                    head_lower = bytes(raw_bytes[:48]).lstrip().lower()
+                    if head_lower.startswith((b"<!doctype", b"<html")):
+                        continue
+                    tmp_path = f"{cache_path}.{uuid.uuid4().hex[:6]}.tmp"
+                    with open(tmp_path, "wb") as f:
+                        f.write(raw_bytes)
+                    os.replace(tmp_path, cache_path)
+                    return cache_path
+                except Exception:
+                    continue
+        return ""
+
+    def cache_subscription_image(self, sub: dict) -> str:
+        if not isinstance(sub, dict):
+            return ""
+        card_url = str(sub.get("image") or sub.get("poster") or "").strip()
+        if not self._is_valid_remote_image(card_url):
+            return ""
+        return self.cache_image_url(card_url)
+
+    def get_cached_sub_image(self, sub_id: str) -> tuple:
+        """
+        返回 (img_bytes, mime_type, etag, fallback_url)
+        """
+        sub = self.get_subscription(sub_id)
+        if not sub:
+            return None, "", "", "../static/img/no-image.png"
+        raw_url = str(sub.get("image") or sub.get("poster") or "").strip()
+        if not raw_url:
+            return None, "", "", "../static/img/no-image.png"
+        if not self._is_valid_remote_image(raw_url):
+            return None, "", "", raw_url
+        etag = self._image_url_hash(raw_url)
+        cache_path = self.cache_image_url(raw_url)
+        if cache_path and os.path.isfile(cache_path):
+            try:
+                with open(cache_path, "rb") as f:
+                    data = f.read()
+                if data:
+                    return data, self._detect_image_mime(data), etag, raw_url
+            except Exception:
+                pass
+        return None, "", etag, raw_url
+
+    def purge_unused_poster_cache(self, active_subs: list = None) -> int:
+        """
+        清理已删除、已完结归档或更换了海报的订阅残留本地图片缓存
+        """
+        try:
+            subs = self.get_subscriptions() if active_subs is None else active_subs
+            valid_filenames = set()
+            for s in (subs or []):
+                if not isinstance(s, dict):
+                    continue
+                card_url = str(s.get("image") or s.get("poster") or "").strip()
+                if self._is_valid_remote_image(card_url):
+                    valid_filenames.add(f"{self._image_url_hash(card_url)}.img")
+
+            cache_dir = self.get_poster_cache_dir()
+            removed = 0
+            for fname in os.listdir(cache_dir):
+                if fname not in valid_filenames:
+                    fpath = os.path.join(cache_dir, fname)
+                    if os.path.isfile(fpath):
+                        try:
+                            os.remove(fpath)
+                            removed += 1
+                        except OSError:
+                            pass
+            return removed
+        except Exception:
+            return 0
+
+    def warm_missing_posters_async(self, items: list = None):
+        """
+        后台异步预热尚未缓存到本地的 Mikan 海报，不阻塞主线程或页面渲染
+        """
+        subs = self.get_subscriptions() if items is None else list(items)
+        missing = [
+            s for s in subs
+            if isinstance(s, dict)
+            and self._is_valid_remote_image(s.get("image") or s.get("poster") or "")
+            and not self.has_cached_image(s.get("image") or s.get("poster") or "")
+        ]
+        if not missing:
+            return
+
+        def _worker(targets):
+            for it in targets:
+                try:
+                    self.cache_subscription_image(it)
+                except Exception:
+                    pass
+            try:
+                self.purge_unused_poster_cache()
+            except Exception:
+                pass
+
+        Thread(target=_worker, args=(missing,), daemon=True).start()
+
     @staticmethod
     def _extract_images_from_mediainfo(media_info, tmdb_info: dict = None) -> tuple:
         """
@@ -423,15 +630,17 @@ class MikanManager:
                 fn = getattr(media_info, attr_fn, None)
                 if callable(fn):
                     try:
-                        val = fn() or ""
-                        if val and not horiz:
+                        val = str(fn() or "").strip()
+                        if val and "s3.bmp.ovh" not in val and not val.startswith("../static/") and not horiz:
                             horiz = val
                     except Exception:
                         pass
             fn_poster = getattr(media_info, "get_poster_image", None)
             if callable(fn_poster):
                 try:
-                    vert = fn_poster() or ""
+                    p_val = str(fn_poster() or "").strip()
+                    if p_val and "s3.bmp.ovh" not in p_val and not p_val.startswith("../static/"):
+                        vert = p_val
                 except Exception:
                     pass
 
@@ -832,6 +1041,8 @@ class MikanManager:
 
             self._save_subscriptions(subs)
 
+        self.cache_subscription_image(saved_item)
+        self.purge_unused_poster_cache()
         self.reload_scheduler()
         if saved_item.get("enabled"):
             try:
@@ -852,6 +1063,7 @@ class MikanManager:
             return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
 
         if sub_id:
+            updated_sub = None
             with _mikan_lock:
                 subs = self.get_subscriptions()
                 for idx, s in enumerate(subs):
@@ -870,8 +1082,13 @@ class MikanManager:
                         s["tmdb_ep_check_count"] = 1
                         s["next_tmdb_ep_check_ts"] = int(time.time()) + WEEK_SECONDS
                         subs[idx] = self._normalize_item(s)
+                        updated_sub = subs[idx]
                         self._save_subscriptions(subs)
-                        return 0, f"已从 TMDB 更新：《{subs[idx]['name']}》", subs[idx]
+                        break
+            if updated_sub is not None:
+                self.cache_subscription_image(updated_sub)
+                self.purge_unused_poster_cache()
+                return 0, f"已从 TMDB 更新：《{updated_sub['name']}》", updated_sub
         return 0, f"已获取 TMDB 信息：《{scraped['name']}》", scraped
 
     def update_subscription(self, data: dict) -> tuple:
@@ -982,6 +1199,8 @@ class MikanManager:
             self.reload_scheduler()
             return 0, f"《{saved['name']}》已达到总集数，自动完成并移入订阅历史", saved
 
+        self.cache_subscription_image(saved)
+        self.purge_unused_poster_cache()
         self.reload_scheduler()
         return 0, "保存成功", saved
 
@@ -995,6 +1214,7 @@ class MikanManager:
             if action == "delete":
                 subs = [s for s in subs if s.get("id") not in id_set]
                 self._save_subscriptions(subs)
+                self.purge_unused_poster_cache(subs)
                 self.reload_scheduler()
                 return 0, f"已批量删除 {len(id_set)} 项订阅"
             for s in subs:
@@ -1044,7 +1264,7 @@ class MikanManager:
         related_enclosures: list = None,
     ) -> tuple:
         """
-        在「过滤规则与 RSS 实时命中预览」中手动将单条/单集切换为「已下载过」、撤回「已下载过」或重置「下载失败」重试计数
+        在「过滤规则与 RSS 实时命中预览」中手动将单条/单集切换为「已下载」、撤回「已下载」或重置「下载失败」重试计数
         """
         sid = str(sub_id or "").strip()
         act = str(action or "").strip()
@@ -1076,15 +1296,21 @@ class MikanManager:
             failed_map = dict(cur.get("failed_enclosures") or {})
 
             if act == "mark_downloaded":
+                # 仅将当前点击的这一条种子加入 downloaded_enclosures（显示「已下载」），同集其他版本自动走 episode_skipped 显示「已跳过」
+                if enc:
+                    if enc not in dl_encs:
+                        dl_encs.append(enc)
+                else:
+                    for e_url in rel_encs:
+                        if e_url not in dl_encs:
+                            dl_encs.append(e_url)
                 for e_url in rel_encs:
-                    if e_url not in dl_encs:
-                        dl_encs.append(e_url)
                     failed_map.pop(e_url, None)
                 if ep_k:
                     dl_eps.add(ep_k)
-                    # 手动标记为「已下载过」时设为高版本号 99，确保后续就算出同集 v2/v3 也保持跳过不下载
+                    # 手动标记为「已下载」时设为高版本号 99，确保后续就算出同集 v2/v3 也保持跳过不下载
                     ep_vers[ep_k] = 99
-                msg = f"已将 {ep_k or '该条目'} 标记为「已下载过」"
+                msg = f"已将 {ep_k or '该条目'} 标记为「已下载」"
             elif act == "unmark_downloaded":
                 if rel_encs:
                     dl_encs = [x for x in dl_encs if x not in rel_encs]
@@ -1170,6 +1396,7 @@ class MikanManager:
             self._save_history(hist[:500])
             subs.pop(target_idx)
             self._save_subscriptions(subs)
+            self.purge_unused_poster_cache(subs)
 
         if log:
             log.info(
@@ -1315,10 +1542,9 @@ class MikanManager:
                 recorded_ver = int(ep_versions.get(ep_key, 1 if ep_key in dl_episodes else 0))
             size_bytes = art.get("size") or 0
             size_str = StringUtils.str_filesize(size_bytes) if size_bytes else ""
-            already_dl = bool(
-                (enclosure and enclosure in dl_enclosures)
-                or (ep_key and recorded_ver >= rev)
-            )
+            exact_dl = bool(enclosure and enclosure in dl_enclosures)
+            ep_skipped = bool(not exact_dl and ep_key and recorded_ver >= rev)
+            already_dl = bool(exact_dl or ep_skipped)
             fail_cnt = int(failed_enclosures.get(enclosure, 0)) if enclosure else 0
             dl_failed = bool(not already_dl and fail_cnt >= MAX_DOWNLOAD_RETRIES)
             items.append({
@@ -1330,6 +1556,8 @@ class MikanManager:
                 "episode_key": ep_key,
                 "revision": rev,
                 "recorded_version": recorded_ver,
+                "exact_downloaded": exact_dl,
+                "episode_skipped": ep_skipped,
                 "already_downloaded": already_dl,
                 "fail_count": fail_cnt,
                 "download_failed": dl_failed,

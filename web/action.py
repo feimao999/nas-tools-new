@@ -340,8 +340,8 @@ class WebAction:
         Sync()
         # 启动自定义订阅服务
         RssChecker()
-        # 启动独立 Mikan 订阅定时任务
-        MikanManager()
+        # 启动独立 Mikan 订阅定时任务并后台预热本地海报缓存
+        MikanManager().warm_missing_posters_async()
         # 启动自动删种服务
         TorrentRemover()
         # 加载插件

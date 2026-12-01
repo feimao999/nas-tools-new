@@ -1060,6 +1060,7 @@ def filterrule():
 def mikan_rss():
     mgr = MikanManager()
     Items = mgr.get_subscriptions()
+    mgr.warm_missing_posters_async(Items)
     DefaultSetting = mgr.get_default_settings()
     DownloadSettings = {str(did): attr["name"] for did, attr in Downloader().get_download_setting().items()}
     raw_domain = (Config().get_config("app") or {}).get("domain")
@@ -1076,6 +1077,38 @@ def mikan_rss():
                            MikanApiKey=api_key,
                            MikanServerUrl=server_url,
                            UserscriptCode=UserscriptTemplate)
+
+
+# Mikan 本地海报缓存直读接口
+@App.route('/mikan_img', methods=['GET'])
+@login_required
+def mikan_img():
+    sub_id = str(request.args.get("id") or "").strip()
+    if not sub_id:
+        return redirect("../static/img/no-image.png")
+    mgr = MikanManager()
+    sub = mgr.get_subscription(sub_id)
+    if not sub:
+        return redirect("../static/img/no-image.png")
+    raw_url = str(sub.get("image") or sub.get("poster") or "").strip()
+    if not raw_url:
+        return redirect("../static/img/no-image.png")
+    etag = mgr.get_image_etag(raw_url)
+    if_none_match = (request.headers.get("If-None-Match") or "").strip('" ')
+    if etag and if_none_match == etag and mgr.has_cached_image(raw_url):
+        resp_304 = make_response("", 304)
+        resp_304.headers["ETag"] = etag
+        resp_304.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        return resp_304
+
+    img_bytes, mime_type, etag, fallback_url = mgr.get_cached_sub_image(sub_id)
+    if img_bytes:
+        resp = Response(img_bytes, mimetype=mime_type or "image/jpeg")
+        resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        if etag:
+            resp.headers["ETag"] = etag
+        return resp
+    return redirect(fallback_url or "../static/img/no-image.png")
 
 
 # Mikan 订阅历史页面
