@@ -1073,7 +1073,6 @@ def mikan_rss():
                            DefaultSetting=DefaultSetting,
                            DownloadSettings=DownloadSettings,
                            QuickIncludes=mgr.QUICK_INCLUDE_PRESETS,
-                           QuickExcludes=mgr.QUICK_EXCLUDE_PRESETS,
                            MikanApiKey=api_key,
                            MikanServerUrl=server_url,
                            UserscriptCode=UserscriptTemplate)

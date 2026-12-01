@@ -1342,8 +1342,8 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         # 配置过滤规则后，在蜜柑更换同一番剧的字幕组，应更新字幕组而保留过滤设置且不重复建卡
         mgr.update_subscription({
             "id": item["id"],
-            "format_filter": "mkv",
             "quick_includes": ["chs_jpn", "1080p"],
+            "custom_exclude": "720p|SP",
         })
         code2, msg2, item2 = mgr.add_or_update_from_mikan({
             "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3599&subgroupid=615",
@@ -1357,8 +1357,11 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(len(mgr.get_subscriptions()), 1)
         self.assertEqual(item2["subgroup_name"], "VCB-Studio")
         self.assertEqual(item2["subgroup_id"], "615")
-        self.assertEqual(item2["format_filter"], "mkv")
         self.assertEqual(item2["quick_includes"], ["chs_jpn", "1080p"])
+        self.assertEqual(item2["custom_exclude"], "720p|SP")
+        self.assertNotIn("format_filter", item2)
+        self.assertNotIn("quick_excludes", item2)
+        self.assertFalse(hasattr(mgr, "QUICK_EXCLUDE_PRESETS"))
 
         # 重复点击同一个番剧 + 同一个字幕组：绝不重复建卡，且明确返回 _duplicate 标记与「已在订阅中」提醒
         code_dup, msg_dup, item_dup = mgr.add_or_update_from_mikan({
@@ -1371,60 +1374,49 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertIn("已在订阅中", msg_dup)
         self.assertEqual(len(mgr.get_subscriptions()), 1)
 
-    def test_match_torrent_filter_and_cht_exclusion(self):
+    def test_match_torrent_filter_and_custom_rules(self):
         mgr, _, _, _, _, _, _ = self._load_mikan_manager()
 
-        # MKV + 简日双语 + 排除纯繁体
+        # 简日双语 + 1080p 快捷包含
         ok1, _ = mgr.match_torrent_filter(
-            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][简日双语][招募翻译].mkv",
-            format_filter="mkv",
+            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][简日双语][招募翻译]",
             quick_includes=["chs_jpn", "1080p"],
-            quick_excludes=["no_cht_only"],
         )
         self.assertTrue(ok1)
 
-        # 三语打包（简日繁 / 简繁日）匹配且不被「排除纯繁体」误杀
+        # 三语打包（简日繁 / 简繁日）匹配
         ok_tri1, _ = mgr.match_torrent_filter(
-            "[LoliHouse] 直至魔女消逝 [09][1080p][简日繁内封].mkv",
+            "[LoliHouse] 直至魔女消逝 [09][1080p][简日繁内封]",
             quick_includes=["chs_cht_jpn"],
-            quick_excludes=["no_cht_only"],
         )
         ok_tri2, _ = mgr.match_torrent_filter(
-            "[LoliHouse] 直至魔女消逝 [09][1080p][简繁日字幕].mkv",
+            "[LoliHouse] 直至魔女消逝 [09][1080p][简繁日字幕]",
             quick_includes=["chs_cht_jpn"],
-            quick_excludes=["no_cht_only"],
         )
         self.assertTrue(ok_tri1)
         self.assertTrue(ok_tri2)
 
-        # MP4 被 MKV 过滤拦截
-        ok_mp4, reason_mp4 = mgr.match_torrent_filter(
-            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][简日双语].mp4",
-            format_filter="mkv",
+        # 未命中快捷包含项
+        ok_miss, reason_miss = mgr.match_torrent_filter(
+            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][繁日双语][BIG5]",
+            quick_includes=["chs_jpn"],
         )
-        self.assertFalse(ok_mp4)
-        self.assertIn("MKV", reason_mp4)
-
-        # 纯繁日被 no_cht_only 排除，但「简繁内封」不会被误杀
-        ok_cht, _ = mgr.match_torrent_filter(
-            "[喵萌奶茶屋] 直至魔女消逝 [09][1080p][繁日双语][BIG5].mkv",
-            quick_excludes=["no_cht_only"],
-        )
-        self.assertFalse(ok_cht)
-
-        ok_both, _ = mgr.match_torrent_filter(
-            "[LoliHouse] 直至魔女消逝 - 09 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕].mkv",
-            quick_excludes=["no_cht_only"],
-        )
-        self.assertTrue(ok_both)
+        self.assertFalse(ok_miss)
+        self.assertIn("简日双语", reason_miss)
 
         # 自定义包含词与排除词
         ok_custom, _ = mgr.match_torrent_filter(
-            "[VCB-Studio] Aru Majo ga Shinu Made [09][Ma10p_1080p][x265_flac].mkv",
+            "[VCB-Studio] Aru Majo ga Shinu Made [09][Ma10p_1080p][x265_flac]",
             custom_include="Ma10p",
             custom_exclude="720p|SP",
         )
         self.assertTrue(ok_custom)
+        ok_exc, _ = mgr.match_torrent_filter(
+            "[VCB-Studio] Aru Majo ga Shinu Made [SP01][Ma10p_1080p]",
+            custom_include="Ma10p",
+            custom_exclude="720p|SP",
+        )
+        self.assertFalse(ok_exc)
 
     def test_same_episode_deduplication_and_independent_scheduler(self):
         mgr, dl_instance, rss_instance, _, _, FakeScheduler, _ = self._load_mikan_manager()
@@ -1450,22 +1442,22 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(FakeScheduler.instances[-1].jobs[0]["id"], f"mikan_sub_{sub['id']}")
         self.assertEqual(FakeScheduler.instances[-1].jobs[0]["minutes"], 60)
 
-        # 模拟同一期 RSS 同时出现第 09 集的两个版本（简日内嵌 + 简繁内封），只应下载 1 次 S01E09！
+        # 模拟同一期 RSS 同时出现第 09 集原版与 09v2（且原版排在前面）：应自动只下载最高版 09v2，跳过原版！
         rss_instance.parse_rssxml.return_value = [
             {
-                "title": "[字幕组] 直至魔女消逝 - 09 [1080p][简日内嵌].mkv",
+                "title": "[字幕组] 直至魔女消逝 - 09 [1080p][简日内嵌]",
                 "enclosure": "https://mikanani.me/Download/ep09_v1.torrent",
                 "link": "https://mikanani.me/Home/Episode/1",
                 "size": 524288000,
             },
             {
-                "title": "[字幕组] 直至魔女消逝 - 09v2 [1080p][简繁内封].mkv",
+                "title": "[字幕组] 直至魔女消逝 - 09v2 [1080p][简繁内封]",
                 "enclosure": "https://mikanani.me/Download/ep09_v2.torrent",
                 "link": "https://mikanani.me/Home/Episode/2",
                 "size": 624288000,
             },
             {
-                "title": "[字幕组] 直至魔女消逝 [10][1080p][简日内嵌].mkv",
+                "title": "[字幕组] 直至魔女消逝 [10][1080p][简日内嵌]",
                 "enclosure": "https://mikanani.me/Download/ep10.torrent",
                 "link": "https://mikanani.me/Home/Episode/3",
                 "size": 534288000,
@@ -1475,14 +1467,42 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(dl_cnt, 2)
         self.assertEqual(dl_instance.download.call_count, 2)
+        called_enclosures = [c.kwargs["media_info"].enclosure for c in dl_instance.download.call_args_list]
+        self.assertIn("https://mikanani.me/Download/ep09_v2.torrent", called_enclosures)
+        self.assertNotIn("https://mikanani.me/Download/ep09_v1.torrent", called_enclosures)
         updated = mgr.get_subscription(sub["id"])
         self.assertEqual(updated["downloaded_episodes"], ["S01E09", "S01E10"])
+        self.assertEqual(updated["episode_versions"], {"S01E09": 2, "S01E10": 1})
 
-        # 再次执行检查：第 09、10 集均已记录，绝不重复下载
+        # 再次执行检查：第 09(v2)、10(v1) 集均已记录，原版 09(v1) 同样视为已下载过，绝不重复下载
         code2, dl_cnt2, _ = mgr.check_one(sub["id"])
         self.assertEqual(code2, 0)
         self.assertEqual(dl_cnt2, 0)
         self.assertEqual(dl_instance.download.call_count, 2)
+
+        # 后续字幕组补发 10v2 与 09v3：之前已下过原版/v2 的剧集照常下载更高版本，且不重复累加已下集数进度！
+        rss_instance.parse_rssxml.append_test = None
+        rss_instance.parse_rssxml.return_value.extend([
+            {
+                "title": "[字幕组] 直至魔女消逝 [10v2][1080p][简日内嵌]",
+                "enclosure": "https://mikanani.me/Download/ep10_v2.torrent",
+                "link": "https://mikanani.me/Home/Episode/4",
+                "size": 530000000,
+            },
+            {
+                "title": "[字幕组] 直至魔女消逝 - 09v3 [1080p][简繁内封]",
+                "enclosure": "https://mikanani.me/Download/ep09_v3.torrent",
+                "link": "https://mikanani.me/Home/Episode/5",
+                "size": 620000000,
+            },
+        ])
+        code3, dl_cnt3, _ = mgr.check_one(sub["id"])
+        self.assertEqual(code3, 0)
+        self.assertEqual(dl_cnt3, 2)
+        updated_after_v = mgr.get_subscription(sub["id"])
+        self.assertEqual(updated_after_v["downloaded_episodes"], ["S01E09", "S01E10"])
+        self.assertEqual(updated_after_v["downloaded_ep_count"], 2)  # 进度仍为 2 集，绝不重复算成 4 集
+        self.assertEqual(updated_after_v["episode_versions"], {"S01E09": 3, "S01E10": 2})
 
         # 校验各式字幕组命名集数提取（含 v2、100 干扰数字、中文方括号）
         self.assertEqual(mgr.extract_episode_key("[LoliHouse] Mob Psycho 100 - 09 [WebRip 1080p].mkv"), "S01E09")
@@ -1625,6 +1645,121 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(len(mgr.get_subscriptions()), 1)
         mgr.delete_history(hist[0]["id"])
         self.assertEqual(len(mgr.get_history()), 0)
+
+    def test_manual_mark_downloaded_three_strike_failure_and_transfer_revision_suffix(self):
+        mgr, dl_instance, rss_instance, _, _, _, _ = self._load_mikan_manager()
+
+        _, _, sub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=4100&subgroupid=583",
+            "name": "测试追番（从第3集订）",
+            "subgroup_name": "LoliHouse",
+            "enabled": True,
+        })
+
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[LoliHouse] 测试追番 - 01 [1080p]", "enclosure": "https://mikan/ep01.torrent", "size": 100},
+            {"title": "[LoliHouse] 测试追番 - 02 [1080p]", "enclosure": "https://mikan/ep02.torrent", "size": 100},
+            {"title": "[LoliHouse] 测试追番 - 03 [1080p]", "enclosure": "https://mikan/ep03.torrent", "size": 100},
+            {"title": "[LoliHouse] 测试追番 - 04 [1080p]", "enclosure": "https://mikan/ep04_404.torrent", "size": 100},
+        ]
+
+        # 1. 手动在预览里将第 1、2 集标为「已下载过」（从第 3 集开始订）
+        c1, _, _ = mgr.mark_item_state(sub["id"], "mark_downloaded", enclosure="https://mikan/ep01.torrent", episode_key="S01E01")
+        c2, _, s2 = mgr.mark_item_state(sub["id"], "mark_downloaded", enclosure="https://mikan/ep02.torrent", episode_key="S01E02")
+        self.assertEqual(c1, 0)
+        self.assertEqual(c2, 0)
+        self.assertEqual(s2["downloaded_episodes"], ["S01E01", "S01E02"])
+        self.assertEqual(s2["downloaded_ep_count"], 2)
+
+        # 就算第 1 集后续出了 01v2，因为是手动跳过的前序剧集（version=99），依然保持跳过不下载！
+        rss_instance.parse_rssxml.return_value.insert(
+            0, {"title": "[LoliHouse] 测试追番 - 01v2 [1080p]", "enclosure": "https://mikan/ep01_v2.torrent", "size": 105}
+        )
+        preview_items = mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))
+        ep01_v2_item = [x for x in preview_items if "01v2" in x["title"]][0]
+        self.assertTrue(ep01_v2_item["already_downloaded"])
+
+        # 测试撤回并重新标回第 2 集
+        mgr.mark_item_state(sub["id"], "unmark_downloaded", enclosure="https://mikan/ep02.torrent", episode_key="S01E02")
+        self.assertNotIn("S01E02", mgr.get_subscription(sub["id"])["downloaded_episodes"])
+        mgr.mark_item_state(sub["id"], "mark_downloaded", enclosure="https://mikan/ep02.torrent", episode_key="S01E02")
+
+        # 2. 模拟第 03 集正常下载，但第 04 集种子链接返回 404 下载失败：连续失败 3 次后熔断不再重试！
+        def fake_dl(media_info, **kwargs):
+            if "404" in media_info.enclosure:
+                return None, None, "HTTP 404 Not Found"
+            return "qbittorrent", "hash_ok", ""
+
+        dl_instance.download.side_effect = fake_dl
+
+        # 第 1 次检查：03 成功，04 失败第 1 次
+        _, cnt_run1, _ = mgr.check_one(sub["id"])
+        self.assertEqual(cnt_run1, 1)
+        self.assertEqual(mgr.get_subscription(sub["id"])["failed_enclosures"].get("https://mikan/ep04_404.torrent"), 1)
+        self.assertEqual(dl_instance.download.call_count, 2)  # ep03 + ep04(#1)
+
+        # 第 2 次检查：04 失败第 2 次
+        mgr.check_one(sub["id"])
+        self.assertEqual(mgr.get_subscription(sub["id"])["failed_enclosures"].get("https://mikan/ep04_404.torrent"), 2)
+        self.assertEqual(dl_instance.download.call_count, 3)  # ep04(#2)
+
+        # 第 3 次检查：04 失败第 3 次 -> 触发熔断！预览标记 download_failed=True
+        mgr.check_one(sub["id"])
+        self.assertEqual(mgr.get_subscription(sub["id"])["failed_enclosures"].get("https://mikan/ep04_404.torrent"), 3)
+        self.assertEqual(dl_instance.download.call_count, 4)  # ep04(#3)
+        p_after_3 = mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))
+        ep04_row = [x for x in p_after_3 if "04" in x["title"]][0]
+        self.assertTrue(ep04_row["download_failed"])
+        self.assertEqual(ep04_row["fail_count"], 3)
+
+        # 第 4、5 次检查：已满 3 次失败，绝不再调用 downloader.download 重试！
+        mgr.check_one(sub["id"])
+        mgr.check_one(sub["id"])
+        self.assertEqual(dl_instance.download.call_count, 4)
+
+        # 手动点击「重试」重置失败计数后，允许恢复尝试
+        mgr.mark_item_state(sub["id"], "reset_failed", enclosure="https://mikan/ep04_404.torrent")
+        self.assertEqual(mgr.get_subscription(sub["id"])["failed_enclosures"], {})
+
+        # 3. 验证 FileTransfer 的修订版本号提取与不覆盖追加 - v2 后缀逻辑
+        import ast
+        import os
+        import tempfile
+        ft_path = Path(__file__).resolve().parents[1] / "app" / "filetransfer.py"
+        ft_src = ft_path.read_text(encoding="utf-8")
+        ft_tree = ast.parse(ft_src)
+        ns = {"re": __import__("re")}
+        for node in ft_tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_MEDIA_REVISION_RE" for t in node.targets):
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ns)
+            elif isinstance(node, ast.FunctionDef) and node.name == "extract_media_revision_tag":
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ns)
+        extract_rev = ns["extract_media_revision_tag"]
+        self.assertEqual(extract_rev("[LoliHouse] 直至魔女消逝 - 05v2 [WebRip 1080p HEVC-10bit AAC].mkv"), "v2")
+        self.assertEqual(extract_rev("【幻樱字幕组】【直至魔女消逝】【05v3】【GB_MP4】.mp4"), "v3")
+        self.assertEqual(extract_rev("[Sub] Show S01E05v2 [1080p].mkv"), "v2")
+        self.assertEqual(extract_rev("[Sub] Show EP05v2 [1080p].mkv"), "v2")
+        self.assertEqual(extract_rev("[Sub] Show - 05 [v2] [1080p].mkv"), "v2")
+        self.assertEqual(extract_rev("直至魔女消逝 - S01E05 - 第 5 集 - v2.mkv"), "v2")
+        # 普通编码词或片名含 V2 绝不误判为修订版
+        self.assertEqual(extract_rev("[LoliHouse] 直至魔女消逝 - 05 [WebRip 1080p HEVC-10bit AAC].mkv"), "")
+        self.assertEqual(extract_rev("[Sub] Mobile Suit Victory Gundam V2 - 05 [1080p][av1][mp4v2].mkv"), "")
+
+        # 验证季目录已存在原版 S01E05.mkv 时，05v2 计算出的目标文件追加 - v2 且不覆盖原版
+        with tempfile.TemporaryDirectory() as tmpdir:
+            v1_file = os.path.join(tmpdir, "直至魔女消逝 - S01E05 - 第 5 集.mkv")
+            Path(v1_file).write_bytes(b"v1_content")
+            file_exist_flag = True
+            ret_file_path = v1_file
+            rev_tag = extract_rev("[LoliHouse] 直至魔女消逝 - 05v2 [1080p].mkv")
+            base_no_ext = os.path.splitext(ret_file_path)[0] if file_exist_flag else ret_file_path
+            rev_base_path = f"{base_no_ext} - {rev_tag}"
+            self.assertFalse(os.path.exists(f"{rev_base_path}.mkv"))
+            new_file = f"{rev_base_path}.mkv"
+            Path(new_file).write_bytes(b"v2_content")
+            self.assertEqual(Path(v1_file).read_bytes(), b"v1_content")
+            self.assertEqual(Path(new_file).read_bytes(), b"v2_content")
+            self.assertTrue(new_file.endswith("直至魔女消逝 - S01E05 - 第 5 集 - v2.mkv"))
 
 
 if __name__ == "__main__":

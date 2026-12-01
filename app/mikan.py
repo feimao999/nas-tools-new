@@ -26,6 +26,7 @@ from config import Config
 _mikan_lock = Lock()
 WEEK_SECONDS = 7 * 86400
 MAX_TMDB_EP_CHECKS = 3  # 共检查 3 次：订阅时第 1 次 + 接下来 2 个星期各 1 次
+MAX_DOWNLOAD_RETRIES = 3  # 同一条种子连续下载失败满 3 次后停止自动重试并标为「下载失败」
 
 
 @singleton
@@ -51,11 +52,17 @@ class MikanManager:
         {"key": "2160p", "label": "4K/2160P", "pattern": r"2160p|\b4K\b|3840[x×]2160|\bUHD\b"},
     ]
 
-    QUICK_EXCLUDE_PRESETS = [
-        {"key": "no_cht_only", "label": "排除纯繁体", "pattern": "__NO_CHT_ONLY__"},
-        {"key": "no_720p", "label": "排除720P/低清", "pattern": r"720p|480p|576p|1280[x×]720"},
-        {"key": "no_archive", "label": "排除外挂压缩包", "pattern": r"\.(zip|rar|7z)\b|外挂字幕"},
-    ]
+    _REVISION_RE = re.compile(
+        r"(?:"
+        r"[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]"
+        r"|\s-\s*\d{1,4}\s*v([2-9])(?=\s|[\[【(._]|$)"
+        r"|\bS\d{1,2}E\d{1,4}v([2-9])\b"
+        r"|\bEP?\d{1,4}v([2-9])\b"
+        r"|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))"
+        r"|[\[【(]\s*v([2-9])\s*[\]】)]"
+        r")",
+        re.I,
+    )
 
     DEFAULT_SETTINGS = {
         "default_enable_download": False,
@@ -224,9 +231,7 @@ class MikanManager:
             "poster": target.get("poster") or "",
             "image": target.get("image") or "",
             "bangumi_url": target.get("bangumi_url") or "",
-            "format_filter": target.get("format_filter") or "",
             "quick_includes": target.get("quick_includes") or [],
-            "quick_excludes": target.get("quick_excludes") or [],
             "custom_include": target.get("custom_include") or "",
             "custom_exclude": target.get("custom_exclude") or "",
             "enabled": False,
@@ -254,7 +259,38 @@ class MikanManager:
         poster = str(item.get("poster") or "").strip()
         image = str(item.get("image") or "").strip() or poster
         total_ep = cls._safe_nonneg_int(item.get("total_episodes"), 0)
-        dl_eps = list(item.get("downloaded_episodes") or [])
+
+        raw_ep_vers = item.get("episode_versions")
+        ep_versions = {}
+        if isinstance(raw_ep_vers, dict):
+            for k, v in raw_ep_vers.items():
+                ks = str(k or "").strip().upper()
+                if ks:
+                    ep_versions[ks] = max(1, cls._safe_positive_int(v, 1))
+
+        dl_eps = []
+        seen_eps = set()
+        for ep in (item.get("downloaded_episodes") or []):
+            es = str(ep or "").strip().upper()
+            if es and es not in seen_eps:
+                seen_eps.add(es)
+                dl_eps.append(es)
+                if es not in ep_versions:
+                    ep_versions[es] = 1
+        for k in ep_versions:
+            if k not in seen_eps:
+                seen_eps.add(k)
+                dl_eps.append(k)
+        dl_eps.sort()
+
+        raw_failed = item.get("failed_enclosures")
+        failed_enclosures = {}
+        if isinstance(raw_failed, dict):
+            for enc, cnt in raw_failed.items():
+                enc_s = str(enc or "").strip()
+                c_val = cls._safe_nonneg_int(cnt, 0)
+                if enc_s and c_val > 0:
+                    failed_enclosures[enc_s] = c_val
 
         return {
             "id": sub_id,
@@ -280,9 +316,7 @@ class MikanManager:
             "hidden": cls._to_bool(item.get("hidden", False)),
             "enabled": cls._to_bool(item.get("enabled", False)),
             "interval": cls._safe_interval(item.get("interval"), 120),
-            "format_filter": str(item.get("format_filter") or "").strip().lower(),
             "quick_includes": list(item.get("quick_includes") or []),
-            "quick_excludes": list(item.get("quick_excludes") or []),
             "custom_include": str(item.get("custom_include") or "").strip(),
             "custom_exclude": str(item.get("custom_exclude") or "").strip(),
             "download_setting": str(item.get("download_setting") or "").strip(),
@@ -291,6 +325,8 @@ class MikanManager:
             "recognization": str(item.get("recognization") or "").strip().upper(),
             "downloaded_enclosures": list(item.get("downloaded_enclosures") or []),
             "downloaded_episodes": dl_eps,
+            "episode_versions": ep_versions,
+            "failed_enclosures": failed_enclosures,
             "downloaded_ep_count": len(dl_eps),
             "download_count": cls._safe_nonneg_int(item.get("download_count"), 0),
             "last_check": str(item.get("last_check") or ""),
@@ -782,11 +818,12 @@ class MikanManager:
                     "auto_delete_on_complete": defaults.get("auto_complete_delete", True),
                     "enabled": enabled_init,
                     "interval": 120,
-                    "format_filter": payload.get("format_filter") or "",
                     "quick_includes": payload.get("quick_includes") or [],
-                    "quick_excludes": payload.get("quick_excludes") or [],
                     "custom_include": payload.get("custom_include") or "",
                     "custom_exclude": payload.get("custom_exclude") or "",
+                    "downloaded_enclosures": payload.get("downloaded_enclosures") or [],
+                    "downloaded_episodes": payload.get("downloaded_episodes") or [],
+                    "episode_versions": payload.get("episode_versions") or {},
                     "created_at": now_str,
                 })
                 subs.insert(0, new_item)
@@ -907,19 +944,11 @@ class MikanManager:
                         cur["tmdb_ep_check_count"] = 1
                         cur["next_tmdb_ep_check_ts"] = int(time.time()) + WEEK_SECONDS
 
-            if "format_filter" in data:
-                fmt = str(data.get("format_filter") or "").strip().lower()
-                cur["format_filter"] = fmt if fmt in ("mkv", "mp4") else ""
             if "quick_includes" in data:
                 qi = data.get("quick_includes") or []
                 if isinstance(qi, str):
                     qi = [x.strip() for x in qi.split(",") if x.strip()]
                 cur["quick_includes"] = list(qi)
-            if "quick_excludes" in data:
-                qe = data.get("quick_excludes") or []
-                if isinstance(qe, str):
-                    qe = [x.strip() for x in qe.split(",") if x.strip()]
-                cur["quick_excludes"] = list(qe)
             if "enabled" in data:
                 cur["enabled"] = self._to_bool(data.get("enabled"))
             if "hidden" in data:
@@ -983,6 +1012,8 @@ class MikanManager:
                     elif action == "clear_history":
                         s["downloaded_enclosures"] = []
                         s["downloaded_episodes"] = []
+                        s["episode_versions"] = {}
+                        s["failed_enclosures"] = {}
                         s["download_count"] = 0
             if action != "run":
                 self._save_subscriptions(subs)
@@ -995,7 +1026,7 @@ class MikanManager:
         if action == "unhide":
             return 0, f"已取消隐藏选中的 {len(id_set)} 项订阅"
         if action == "clear_history":
-            return 0, "已清空选中项的已下载集数记录"
+            return 0, "已清空选中项的已下载集数与失败记录"
         if action == "run":
             total_dl = 0
             for sid in run_ids:
@@ -1003,6 +1034,78 @@ class MikanManager:
                 total_dl += dl_cnt
             return 0, f"执行完成，本次共推送下载 {total_dl} 个种子"
         return 1, f"未知操作：{action}"
+
+    def mark_item_state(
+        self,
+        sub_id: str,
+        action: str,
+        enclosure: str = "",
+        episode_key: str = "",
+        related_enclosures: list = None,
+    ) -> tuple:
+        """
+        在「过滤规则与 RSS 实时命中预览」中手动将单条/单集切换为「已下载过」、撤回「已下载过」或重置「下载失败」重试计数
+        """
+        sid = str(sub_id or "").strip()
+        act = str(action or "").strip()
+        enc = str(enclosure or "").strip()
+        ep_k = str(episode_key or "").strip().upper()
+        rel_encs = {str(x).strip() for x in (related_enclosures or []) if str(x).strip()}
+        if enc:
+            rel_encs.add(enc)
+
+        if not sid:
+            return 1, "订阅尚未保存", None
+        if act not in ("mark_downloaded", "unmark_downloaded", "reset_failed"):
+            return 1, f"不支持的操作：{act}", None
+
+        with _mikan_lock:
+            subs = self.get_subscriptions()
+            target_idx = None
+            for idx, s in enumerate(subs):
+                if s.get("id") == sid:
+                    target_idx = idx
+                    break
+            if target_idx is None:
+                return 1, "未找到该订阅", None
+
+            cur = subs[target_idx]
+            dl_encs = list(cur.get("downloaded_enclosures") or [])
+            dl_eps = set(cur.get("downloaded_episodes") or [])
+            ep_vers = dict(cur.get("episode_versions") or {})
+            failed_map = dict(cur.get("failed_enclosures") or {})
+
+            if act == "mark_downloaded":
+                for e_url in rel_encs:
+                    if e_url not in dl_encs:
+                        dl_encs.append(e_url)
+                    failed_map.pop(e_url, None)
+                if ep_k:
+                    dl_eps.add(ep_k)
+                    # 手动标记为「已下载过」时设为高版本号 99，确保后续就算出同集 v2/v3 也保持跳过不下载
+                    ep_vers[ep_k] = 99
+                msg = f"已将 {ep_k or '该条目'} 标记为「已下载过」"
+            elif act == "unmark_downloaded":
+                if rel_encs:
+                    dl_encs = [x for x in dl_encs if x not in rel_encs]
+                if ep_k:
+                    dl_eps.discard(ep_k)
+                    ep_vers.pop(ep_k, None)
+                msg = f"已取消 {ep_k or '该条目'} 的已下载标记"
+            else:  # reset_failed
+                for e_url in rel_encs:
+                    failed_map.pop(e_url, None)
+                msg = "已重置下载失败计数，下次检查将重新尝试下载"
+
+            cur["downloaded_enclosures"] = dl_encs[-500:]
+            cur["downloaded_episodes"] = sorted(dl_eps)
+            cur["episode_versions"] = ep_vers
+            cur["failed_enclosures"] = failed_map
+            subs[target_idx] = self._normalize_item(cur)
+            saved = subs[target_idx]
+            self._save_subscriptions(subs)
+
+        return 0, msg, saved
 
     # -------------------- 完结归档至 Mikan 订阅历史 --------------------
 
@@ -1058,9 +1161,7 @@ class MikanManager:
                 "overview": sub.get("overview") or "",
                 "total_episodes": int(sub.get("total_episodes") or 0),
                 "downloaded_count": len(sub.get("downloaded_episodes") or []),
-                "format_filter": sub.get("format_filter") or "",
                 "quick_includes": sub.get("quick_includes") or [],
-                "quick_excludes": sub.get("quick_excludes") or [],
                 "custom_include": sub.get("custom_include") or "",
                 "custom_exclude": sub.get("custom_exclude") or "",
                 "finish_time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1102,7 +1203,7 @@ class MikanManager:
         m = re.search(
             r"(?:[\[【]\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?\s*[\]】]"
             r"|\s-\s*(\d{1,3})(?:v\d+|[\s_]*(?:END|FIN))?(?=\s|[\[【(.]|$)"
-            r"|第\s*(\d{1,3})(?:v\d+)?\s*[话話集]"
+            r"|第\s*(\d{1,3})(?:v\d+)?\s*[话話集](?:\s*v\d+)?"
             r"|\bEP(\d{1,3})(?:v\d+)?\b)",
             title,
             re.I,
@@ -1113,44 +1214,35 @@ class MikanManager:
         return ""
 
     @classmethod
+    def extract_revision_version(cls, title: str) -> int:
+        """
+        从字幕组种子标题提取剧集修正版号：普通原版返回 1，v2 返回 2，v3 返回 3...
+        """
+        if not title:
+            return 1
+        max_ver = 1
+        for m in cls._REVISION_RE.finditer(title):
+            for g in m.groups():
+                if g and g.isdigit():
+                    max_ver = max(max_ver, int(g))
+        return max_ver
+
+    @classmethod
     def match_torrent_filter(
         cls,
         title: str,
         enclosure: str = "",
-        format_filter: str = "",
         quick_includes: list = None,
-        quick_excludes: list = None,
         custom_include: str = "",
         custom_exclude: str = "",
     ) -> tuple:
-        text = f"{title or ''} {enclosure or ''}".strip()
         title_only = title or ""
-        fmt = (format_filter or "").strip().lower()
-        if fmt == "mkv":
-            if not re.search(r"(\.mkv\b|\bmkv\b)", text, re.I):
-                return False, "非 MKV 格式"
-        elif fmt == "mp4":
-            if not re.search(r"(\.mp4\b|\bmp4\b)", text, re.I):
-                return False, "非 MP4 格式"
 
         inc_map = {p["key"]: p for p in cls.QUICK_INCLUDE_PRESETS}
         for key in (quick_includes or []):
             preset = inc_map.get(key)
             if preset and not re.search(preset["pattern"], title_only, re.I):
                 return False, f"不含「{preset['label']}」"
-
-        exc_map = {p["key"]: p for p in cls.QUICK_EXCLUDE_PRESETS}
-        for key in (quick_excludes or []):
-            preset = exc_map.get(key)
-            if not preset:
-                continue
-            if key == "no_cht_only":
-                has_cht = bool(re.search(r"繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b", title_only, re.I))
-                has_chs = bool(re.search(r"简体|简中|简日|简繁|简日繁|简繁日|三语|\bCHS\b|\bGB\b|\bJPSC\b", title_only, re.I))
-                if has_cht and not has_chs:
-                    return False, "排除纯繁体"
-            elif re.search(preset["pattern"], text, re.I):
-                return False, preset["label"]
 
         if custom_include:
             try:
@@ -1193,12 +1285,16 @@ class MikanManager:
             use_proxy = defaults.get("proxy", False) if sub_proxy is None else bool(sub_proxy)
             dl_enclosures = set(sub_or_url.get("downloaded_enclosures") or [])
             dl_episodes = set(sub_or_url.get("downloaded_episodes") or [])
+            ep_versions = dict(sub_or_url.get("episode_versions") or {})
+            failed_enclosures = dict(sub_or_url.get("failed_enclosures") or {})
             def_season = self._safe_positive_int(sub_or_url.get("season"), 1)
         else:
             raw_url = str(sub_or_url or "").strip()
             use_proxy = defaults.get("proxy", False) if proxy_override is None else bool(proxy_override)
             dl_enclosures = set()
             dl_episodes = set()
+            ep_versions = {}
+            failed_enclosures = {}
             def_season = 1
 
         target_url = self._resolve_rss_url(raw_url, defaults)
@@ -1213,12 +1309,18 @@ class MikanManager:
             if not title:
                 continue
             ep_key = self.extract_episode_key(title, default_season=def_season)
+            rev = self.extract_revision_version(title)
+            recorded_ver = 0
+            if ep_key:
+                recorded_ver = int(ep_versions.get(ep_key, 1 if ep_key in dl_episodes else 0))
             size_bytes = art.get("size") or 0
             size_str = StringUtils.str_filesize(size_bytes) if size_bytes else ""
             already_dl = bool(
-                (enclosure and (enclosure in dl_enclosures or self.rsshelper.is_rssd_by_enclosure(enclosure)))
-                or (ep_key and ep_key in dl_episodes)
+                (enclosure and enclosure in dl_enclosures)
+                or (ep_key and recorded_ver >= rev)
             )
+            fail_cnt = int(failed_enclosures.get(enclosure, 0)) if enclosure else 0
+            dl_failed = bool(not already_dl and fail_cnt >= MAX_DOWNLOAD_RETRIES)
             items.append({
                 "title": title,
                 "enclosure": enclosure,
@@ -1226,7 +1328,11 @@ class MikanManager:
                 "size": size_bytes,
                 "size_str": size_str,
                 "episode_key": ep_key,
+                "revision": rev,
+                "recorded_version": recorded_ver,
                 "already_downloaded": already_dl,
+                "fail_count": fail_cnt,
+                "download_failed": dl_failed,
             })
         return items
 
@@ -1341,29 +1447,63 @@ class MikanManager:
 
         dl_enclosures = set(sub.get("downloaded_enclosures") or [])
         dl_episodes = set(sub.get("downloaded_episodes") or [])
+        ep_versions = dict(sub.get("episode_versions") or {})
+        for ep in dl_episodes:
+            if ep not in ep_versions:
+                ep_versions[ep] = 1
+        failed_enclosures = dict(sub.get("failed_enclosures") or {})
         batch_episodes = set()
         downloaded_now = 0
+        state_dirty = False
 
+        # 第一遍：筛出通过过滤的候选条目，并找出每一集的最高修订版本（如同时有 05 与 05v2 时，锁定最高版 v2，跳过原版）
+        matched_candidates = []
+        best_rev_by_ep = {}
         for item in rss_items:
             title = item["title"]
             enclosure = item["enclosure"]
             ep_key = item["episode_key"]
+            rev = int(item.get("revision") or 1)
             if not enclosure:
                 continue
-            if item["already_downloaded"] or enclosure in dl_enclosures or (ep_key and (ep_key in dl_episodes or ep_key in batch_episodes)):
+            recorded_ver = int(ep_versions.get(ep_key, 0)) if ep_key else 0
+            if item.get("already_downloaded") or enclosure in dl_enclosures or (ep_key and recorded_ver >= rev):
                 continue
 
             matched, _ = self.match_torrent_filter(
                 title=title,
                 enclosure=enclosure,
-                format_filter=sub.get("format_filter", ""),
                 quick_includes=sub.get("quick_includes") or [],
-                quick_excludes=sub.get("quick_excludes") or [],
                 custom_include=sub.get("custom_include", ""),
                 custom_exclude=sub.get("custom_exclude", ""),
             )
             if not matched:
                 continue
+
+            if ep_key:
+                best_rev_by_ep[ep_key] = max(best_rev_by_ep.get(ep_key, 1), rev)
+            matched_candidates.append(item)
+
+        # 按版本从高到低优先处理（同版本保持原 RSS 顺序），确保同集多条时优先下载最高版本
+        matched_candidates.sort(key=lambda x: -int(x.get("revision") or 1))
+
+        for item in matched_candidates:
+            title = item["title"]
+            enclosure = item["enclosure"]
+            ep_key = item["episode_key"]
+            rev = int(item.get("revision") or 1)
+
+            if enclosure in dl_enclosures:
+                continue
+            if int(failed_enclosures.get(enclosure, 0)) >= MAX_DOWNLOAD_RETRIES:
+                continue
+            if ep_key:
+                if ep_key in batch_episodes:
+                    continue
+                if int(ep_versions.get(ep_key, 0)) >= rev:
+                    continue
+                if rev < best_rev_by_ep.get(ep_key, 1):
+                    continue
 
             try:
                 media_info = None
@@ -1385,7 +1525,7 @@ class MikanManager:
                 if not ep_key and media_info and media_info.begin_episode is not None:
                     sea = media_info.begin_season if media_info.begin_season is not None else def_season
                     ep_key = f"S{int(sea):02d}E{int(media_info.begin_episode):02d}"
-                    if ep_key in dl_episodes or ep_key in batch_episodes:
+                    if ep_key in batch_episodes or int(ep_versions.get(ep_key, 0)) >= rev:
                         continue
 
                 media_info.set_torrent_info(
@@ -1403,20 +1543,32 @@ class MikanManager:
                 )
                 if ret:
                     dl_enclosures.add(enclosure)
+                    if enclosure in failed_enclosures:
+                        failed_enclosures.pop(enclosure, None)
                     if ep_key:
                         dl_episodes.add(ep_key)
+                        ep_versions[ep_key] = max(int(ep_versions.get(ep_key, 0)), rev)
                         batch_episodes.add(ep_key)
                     downloaded_now += 1
+                    state_dirty = True
                     try:
                         self.rsshelper.insert_rss_torrents(media_info)
                     except Exception:
                         pass
                     if log:
-                        log.info(f"【Mikan】成功推送下载：{title}")
+                        ver_tip = f" (v{rev}修正版)" if rev > 1 else ""
+                        log.info(f"【Mikan】成功推送下载{ver_tip}：{title}")
                 else:
+                    cur_fail = int(failed_enclosures.get(enclosure, 0)) + 1
+                    failed_enclosures[enclosure] = cur_fail
+                    state_dirty = True
                     if log:
-                        log.warn(f"【Mikan】推送下载失败 {title}：{ret_msg}")
+                        stop_tip = "（已连续失败满 3 次，后续停止自动重试）" if cur_fail >= MAX_DOWNLOAD_RETRIES else ""
+                        log.warn(f"【Mikan】推送下载失败 ({cur_fail}/{MAX_DOWNLOAD_RETRIES}){stop_tip} {title}：{ret_msg}")
             except Exception as e:
+                cur_fail = int(failed_enclosures.get(enclosure, 0)) + 1
+                failed_enclosures[enclosure] = cur_fail
+                state_dirty = True
                 ExceptionUtils.exception_traceback(e)
 
         with _mikan_lock:
@@ -1425,6 +1577,8 @@ class MikanManager:
                 if s.get("id") == sub_id:
                     s["downloaded_enclosures"] = list(dl_enclosures)[-500:]
                     s["downloaded_episodes"] = sorted(dl_episodes)
+                    s["episode_versions"] = ep_versions
+                    s["failed_enclosures"] = failed_enclosures
                     s["download_count"] = int(s.get("download_count") or 0) + downloaded_now
                     s["last_check"] = now_str
                     subs[idx] = self._normalize_item(s)

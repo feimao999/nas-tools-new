@@ -25,8 +25,40 @@ from config import RMT_AUDIO_TRACK_EXT, RMT_SUBEXT, RMT_MEDIAEXT, RMT_FAVTYPE, R
 lock = Lock()
 
 
+_MEDIA_REVISION_RE = re.compile(
+    r"(?:"
+    r"[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]"
+    r"|\s-\s*\d{1,4}\s*v([2-9])(?=\s|[\[【(._]|$)"
+    r"|\bS\d{1,2}E\d{1,4}v([2-9])\b"
+    r"|\bEP?\d{1,4}v([2-9])\b"
+    r"|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))"
+    r"|[\[【(]\s*v([2-9])\s*[\]】)]"
+    r"|\s-\s*v([2-9])(?=\.[a-z0-9]{2,4}$|$)"
+    r")",
+    re.I,
+)
+
+
+def extract_media_revision_tag(file_name: str) -> str:
+    """
+    提取源文件名中的剧集修订版号（如 05v2 / [05v2] / EP05v3 -> 'v2' / 'v3'），原版返回空字符串
+    """
+    if not file_name:
+        return ""
+    max_ver = 1
+    for m in _MEDIA_REVISION_RE.finditer(file_name):
+        for g in m.groups():
+            if g and g.isdigit():
+                max_ver = max(max_ver, int(g))
+    return f"v{max_ver}" if max_ver >= 2 else ""
+
+
 @singleton
 class FileTransfer:
+    @staticmethod
+    def extract_revision_tag(file_name: str) -> str:
+        return extract_media_revision_tag(file_name)
+
     media = None
     message = None
     category = None
@@ -726,6 +758,22 @@ class FileTransfer:
                 dir_exist_flag, ret_dir_path, file_exist_flag, ret_file_path = self.__is_media_exists(dist_path, media)
                 # 新文件后缀
                 file_ext = os.path.splitext(file_item)[-1]
+                # 若源文件名带有剧集修正版号（如 05v2 / [05v2] / EP05v3），在目标文件名后追加 - v2 后缀，不覆盖已有原版文件
+                rev_tag = self.extract_revision_tag(file_name) if not bluray_disk_dir else ""
+                if rev_tag and ret_file_path:
+                    base_no_ext = os.path.splitext(ret_file_path)[0] if file_exist_flag else ret_file_path
+                    if not base_no_ext.lower().endswith(f" - {rev_tag}"):
+                        rev_base_path = f"{base_no_ext} - {rev_tag}"
+                        rev_exist = False
+                        rev_exist_path = rev_base_path
+                        for ext in RMT_MEDIAEXT:
+                            cand_dest = f"{rev_base_path}{ext}"
+                            if os.path.exists(cand_dest):
+                                rev_exist = True
+                                rev_exist_path = cand_dest
+                                break
+                        file_exist_flag = rev_exist
+                        ret_file_path = rev_exist_path
                 new_file = ret_file_path
                 # 已存在的文件数量
                 exist_filenum = 0

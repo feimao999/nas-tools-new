@@ -245,44 +245,6 @@
                         {{ Item.subgroup_name }}
                       </span>
                     {% endif %}
-                    {% if Item.download_setting and Item.download_setting in DownloadSettings %}
-                      <span class="badge me-1 mb-1" title="下载设置">
-                        {{ DownloadSettings[Item.download_setting] }}
-                      </span>
-                    {% endif %}
-                    {% if Item.format_filter %}
-                      <span class="badge bg-yellow me-1 mb-1" title="视频封装格式">
-                        {{ Item.format_filter|upper }}
-                      </span>
-                    {% endif %}
-                    {% for qk in Item.quick_includes %}
-                      {% for preset in QuickIncludes %}
-                        {% if preset.key == qk %}
-                          <span class="badge bg-green me-1 mb-1 text-wrap text-start" title="包含版本">
-                            {{ preset.label }}
-                          </span>
-                        {% endif %}
-                      {% endfor %}
-                    {% endfor %}
-                    {% if Item.custom_include %}
-                      <span class="badge bg-green me-1 mb-1 text-wrap text-start" title="自定义包含">
-                        {{ Item.custom_include }}
-                      </span>
-                    {% endif %}
-                    {% for ek in Item.quick_excludes %}
-                      {% for preset in QuickExcludes %}
-                        {% if preset.key == ek %}
-                          <span class="badge bg-red me-1 mb-1 text-wrap text-start" title="排除项">
-                            {{ preset.label }}
-                          </span>
-                        {% endif %}
-                      {% endfor %}
-                    {% endfor %}
-                    {% if Item.custom_exclude %}
-                      <span class="badge bg-red me-1 mb-1 text-wrap text-start" title="自定义排除">
-                        {{ Item.custom_exclude }}
-                      </span>
-                    {% endif %}
                   </small>
                 </div>
               </div>
@@ -418,34 +380,12 @@
             </button>
           </div>
 
-          <div class="row g-3 mb-3">
-            <div class="col-md-4">
-              <label class="form-label mb-1">视频封装格式</label>
-              <select class="form-select" id="mikan_filter_format" onchange="render_mikan_live_preview()">
-                <option value="">不限格式</option>
-                <option value="mkv">仅 MKV</option>
-                <option value="mp4">仅 MP4</option>
-              </select>
-            </div>
-            <div class="col-md-8">
-              <label class="form-label mb-1">快捷包含版本（多选时需同时满足）</label>
-              <div class="d-flex flex-wrap gap-3 pt-1">
-                {% for p in QuickIncludes %}
-                <label class="form-check form-check-inline m-0 mikan-chip-label">
-                  <input class="form-check-input mikan-quick-inc" type="checkbox" value="{{ p.key }}" data-label="{{ p.label }}" data-pattern="{{ p.pattern }}" onchange="render_mikan_live_preview()">
-                  <span class="form-check-label">{{ p.label }}</span>
-                </label>
-                {% endfor %}
-              </div>
-            </div>
-          </div>
-
           <div class="mb-3">
-            <label class="form-label mb-1">快捷排除项</label>
-            <div class="d-flex flex-wrap gap-3">
-              {% for p in QuickExcludes %}
+            <label class="form-label mb-1">快捷包含版本（多选时需同时满足）</label>
+            <div class="d-flex flex-wrap gap-3 pt-1">
+              {% for p in QuickIncludes %}
               <label class="form-check form-check-inline m-0 mikan-chip-label">
-                <input class="form-check-input mikan-quick-exc" type="checkbox" value="{{ p.key }}" data-label="{{ p.label }}" data-pattern="{{ p.pattern }}" onchange="render_mikan_live_preview()">
+                <input class="form-check-input mikan-quick-inc" type="checkbox" value="{{ p.key }}" data-label="{{ p.label }}" data-pattern="{{ p.pattern }}" onchange="render_mikan_live_preview()">
                 <span class="form-check-label">{{ p.label }}</span>
               </label>
               {% endfor %}
@@ -790,8 +730,7 @@
     $("#mikan_sub_auto_complete").prop("checked", {{ 'true' if DefaultSetting.auto_complete_delete else 'false' }});
     $("#mikan_sub_hidden").prop("checked", false);
     sync_mikan_enabled_label();
-    $("#mikan_filter_format").val("");
-    $(".mikan-quick-inc, .mikan-quick-exc").prop("checked", false);
+    $(".mikan-quick-inc").prop("checked", false);
     $("#mikan_custom_include").val("");
     $("#mikan_custom_exclude").val("");
     $("#mikan_delete_single_btn, #mikan_clear_hist_btn, #mikan_run_single_btn").hide();
@@ -840,12 +779,8 @@
       $("#mikan_sub_hidden").prop("checked", !!d.hidden);
       sync_mikan_enabled_label();
 
-      $("#mikan_filter_format").val(d.format_filter || "");
       $(".mikan-quick-inc").each(function () {
         $(this).prop("checked", (d.quick_includes || []).indexOf($(this).val()) !== -1);
-      });
-      $(".mikan-quick-exc").each(function () {
-        $(this).prop("checked", (d.quick_excludes || []).indexOf($(this).val()) !== -1);
       });
       $("#mikan_custom_include").val(d.custom_include || "");
       $("#mikan_custom_exclude").val(d.custom_exclude || "");
@@ -880,9 +815,16 @@
     });
   }
 
+  var MIKAN_MODAL_STATE_DIRTY = false;
+  var MIKAN_NEW_DL_EPISODES = {};
+  var MIKAN_NEW_DL_ENCLOSURES = {};
+
   function reset_mikan_filter_panel() {
     MIKAN_PREVIEW_CACHE = [];
     MIKAN_PREVIEW_LOADED = false;
+    MIKAN_MODAL_STATE_DIRTY = false;
+    MIKAN_NEW_DL_EPISODES = {};
+    MIKAN_NEW_DL_ENCLOSURES = {};
     $("#mikan_filter_panel").addClass("d-none");
     $("#mikan_toggle_filter_btn").html({{ (SVG.filter() ~ ' 过滤与实时预览选项')|tojson }});
     $("#mikan_preview_tbody").empty();
@@ -920,6 +862,15 @@
         return;
       }
       MIKAN_PREVIEW_CACHE = ret.items || [];
+      if (!subId) {
+        for (var i = 0; i < MIKAN_PREVIEW_CACHE.length; i++) {
+          var it = MIKAN_PREVIEW_CACHE[i];
+          if ((it.episode_key && MIKAN_NEW_DL_EPISODES[it.episode_key]) || (it.enclosure && MIKAN_NEW_DL_ENCLOSURES[it.enclosure])) {
+            it.already_downloaded = true;
+            it.recorded_version = 99;
+          }
+        }
+      }
       MIKAN_PREVIEW_LOADED = true;
       render_mikan_live_preview();
     }, true, false);
@@ -933,29 +884,26 @@
     }
   }
 
-  function match_item_in_js(item, fmt, incList, excList, customInc, customExc) {
+  function extract_revision_in_js(title) {
+    if (!title) return 1;
+    var re = /(?:[\[【]\s*\d{1,4}\s*v([2-9])(?:\s*(?:END|FIN))?\s*[\]】]|\s-\s*\d{1,4}\s*v([2-9])(?=\s|[\[【(._]|$)|\bS\d{1,2}E\d{1,4}v([2-9])\b|\bEP?\d{1,4}v([2-9])\b|第\s*\d{1,4}\s*(?:v([2-9])\s*[话話集]|[话話集]\s*v([2-9]))|[\[【(]\s*v([2-9])\s*[\]】)])/gi;
+    var maxVer = 1, m;
+    while ((m = re.exec(title)) !== null) {
+      for (var i = 1; i < m.length; i++) {
+        if (m[i]) {
+          var v = parseInt(m[i], 10);
+          if (v > maxVer) maxVer = v;
+        }
+      }
+    }
+    return maxVer;
+  }
+
+  function match_item_in_js(item, incList, customInc, customExc) {
     var title = item.title || "";
-    var combined = title + " " + (item.enclosure || "");
-    if (fmt === "mkv" && !/(\.mkv\b|\bmkv\b)/i.test(combined)) {
-      return { ok: false, reason: "非 MKV" };
-    }
-    if (fmt === "mp4" && !/(\.mp4\b|\bmp4\b)/i.test(combined)) {
-      return { ok: false, reason: "非 MP4" };
-    }
     for (var i = 0; i < incList.length; i++) {
       if (!safe_regex_test(incList[i].pattern, title)) {
         return { ok: false, reason: "不含「" + incList[i].label + "」" };
-      }
-    }
-    for (var j = 0; j < excList.length; j++) {
-      if (excList[j].key === "no_cht_only") {
-        var hasCht = /繁体|繁中|繁日|\bCHT\b|\bBIG5\b|\bJPTC\b/i.test(title);
-        var hasChs = /简体|简中|简日|简繁|简日繁|简繁日|三语|\bCHS\b|\bGB\b|\bJPSC\b/i.test(title);
-        if (hasCht && !hasChs) {
-          return { ok: false, reason: "排除纯繁体" };
-        }
-      } else if (safe_regex_test(excList[j].pattern, combined)) {
-        return { ok: false, reason: excList[j].label };
       }
     }
     if (customInc && !safe_regex_test(customInc, title)) {
@@ -974,6 +922,78 @@
     return [9999, 9999];
   }
 
+  function toggle_mikan_preview_item_dl(idx, action) {
+    var target = MIKAN_PREVIEW_CACHE[idx];
+    if (!target) return;
+    var subId = ($("#mikan_sub_id").val() || "").trim();
+    var targetEp = target.episode_key || "";
+    var targetEnc = target.enclosure || "";
+    var relatedEncs = [];
+    if (targetEnc) relatedEncs.push(targetEnc);
+    if (targetEp && action !== "reset_failed") {
+      for (var i = 0; i < MIKAN_PREVIEW_CACHE.length; i++) {
+        var row = MIKAN_PREVIEW_CACHE[i];
+        if (row.episode_key === targetEp && row.enclosure && relatedEncs.indexOf(row.enclosure) === -1) {
+          relatedEncs.push(row.enclosure);
+        }
+      }
+    }
+
+    var applyLocalChange = function () {
+      if (action === "mark_downloaded") {
+        if (!subId) {
+          if (targetEp) MIKAN_NEW_DL_EPISODES[targetEp] = 99;
+          for (var a = 0; a < relatedEncs.length; a++) MIKAN_NEW_DL_ENCLOSURES[relatedEncs[a]] = true;
+        }
+        for (var j = 0; j < MIKAN_PREVIEW_CACHE.length; j++) {
+          var it = MIKAN_PREVIEW_CACHE[j];
+          if ((targetEp && it.episode_key === targetEp) || (targetEnc && it.enclosure === targetEnc)) {
+            it.already_downloaded = true;
+            it.recorded_version = 99;
+            it.download_failed = false;
+            it.fail_count = 0;
+          }
+        }
+      } else if (action === "unmark_downloaded") {
+        if (!subId) {
+          if (targetEp) delete MIKAN_NEW_DL_EPISODES[targetEp];
+          for (var b = 0; b < relatedEncs.length; b++) delete MIKAN_NEW_DL_ENCLOSURES[relatedEncs[b]];
+        }
+        for (var k = 0; k < MIKAN_PREVIEW_CACHE.length; k++) {
+          var it2 = MIKAN_PREVIEW_CACHE[k];
+          if ((targetEp && it2.episode_key === targetEp) || (targetEnc && it2.enclosure === targetEnc)) {
+            it2.already_downloaded = false;
+            it2.recorded_version = 0;
+          }
+        }
+      } else if (action === "reset_failed") {
+        target.download_failed = false;
+        target.fail_count = 0;
+      }
+      render_mikan_live_preview();
+    };
+
+    if (!subId) {
+      applyLocalChange();
+      return;
+    }
+
+    ajax_post("mark_mikan_item_state", {
+      id: subId,
+      action: action,
+      enclosure: targetEnc,
+      episode_key: targetEp,
+      related_enclosures: relatedEncs
+    }, function (ret) {
+      if (ret.code !== 0) {
+        show_fail_modal(ret.msg || "更新状态失败");
+        return;
+      }
+      MIKAN_MODAL_STATE_DIRTY = true;
+      applyLocalChange();
+    }, true, false);
+  }
+
   // 实时本地过滤渲染（绿色的「会下载」置顶，并按 S01E01 -> S01E02 从小到大升序排列）
   function render_mikan_live_preview() {
     if (!MIKAN_PREVIEW_LOADED) return;
@@ -982,52 +1002,84 @@
       $("#mikan_preview_tbody").empty();
       return;
     }
-    var fmt = $("#mikan_filter_format").val();
     var incList = [];
     $(".mikan-quick-inc:checked").each(function () {
       incList.push({ key: $(this).val(), label: $(this).data("label"), pattern: $(this).data("pattern") });
     });
-    var excList = [];
-    $(".mikan-quick-exc:checked").each(function () {
-      excList.push({ key: $(this).val(), label: $(this).data("label"), pattern: $(this).data("pattern") });
-    });
     var customInc = ($("#mikan_custom_include").val() || "").trim();
     var customExc = ($("#mikan_custom_exclude").val() || "").trim();
 
-    var willDl = 0, alreadyDl = 0, dupSkip = 0, filteredOut = 0;
-    var seenEpisodes = {};
+    // 第一遍：统计未下载且匹配过滤规则的条目里每一集的最高修订版（如同时有 05 与 05v2 时，优先选 v2）
+    var bestRevByEp = {};
+    for (var pIdx = 0; pIdx < MIKAN_PREVIEW_CACHE.length; pIdx++) {
+      var pItem = MIKAN_PREVIEW_CACHE[pIdx];
+      var pRev = pItem.revision || extract_revision_in_js(pItem.title);
+      pItem.revision = pRev;
+      if (pItem.already_downloaded) continue;
+      var pMatch = match_item_in_js(pItem, incList, customInc, customExc);
+      if (pMatch.ok && pItem.episode_key) {
+        bestRevByEp[pItem.episode_key] = Math.max(bestRevByEp[pItem.episode_key] || 1, pRev);
+      }
+    }
+
+    var willDl = 0, failedDl = 0, alreadyDl = 0, dupSkip = 0, filteredOut = 0;
+    var seenActiveEpisodes = {};
     var evaluatedRows = [];
 
     for (var idx = 0; idx < MIKAN_PREVIEW_CACHE.length; idx++) {
       var item = MIKAN_PREVIEW_CACHE[idx];
+      var rev = item.revision || 1;
       var epTag = item.episode_key ? ('<span class="badge bg-azure-lt me-1">' + item.episode_key + '</span>') : '';
+      var revTag = rev > 1 ? ('<span class="badge bg-purple-lt me-1">v' + rev + '</span>') : '';
       var sizeTag = item.size_str ? ('<span class="text-muted small ms-2">' + item.size_str + '</span>') : '';
       var statusBadge = "";
+      var actionHtml = "";
       var rowClass = "";
-      var groupOrder = 3;
+      var groupOrder = 4;
 
       if (item.already_downloaded) {
         alreadyDl++;
-        groupOrder = 1;
-        if (item.episode_key) seenEpisodes[item.episode_key] = true;
+        groupOrder = 2;
         statusBadge = '<span class="badge bg-blue-lt">已下载过</span>';
+        actionHtml = '<button type="button" class="btn btn-sm btn-ghost-warning py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'unmark_downloaded\')">取消已下</button>';
       } else {
-        var res = match_item_in_js(item, fmt, incList, excList, customInc, customExc);
+        var res = match_item_in_js(item, incList, customInc, customExc);
         if (!res.ok) {
           filteredOut++;
-          groupOrder = 3;
+          groupOrder = 4;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-secondary-lt">' + res.reason + '</span>';
-        } else if (item.episode_key && seenEpisodes[item.episode_key]) {
+        } else if (item.episode_key && rev < (bestRevByEp[item.episode_key] || 1)) {
           dupSkip++;
-          groupOrder = 2;
+          groupOrder = 3;
+          rowClass = "text-muted";
+          statusBadge = '<span class="badge bg-yellow-lt">同集旧版跳过</span>';
+        } else if (item.download_failed || (item.fail_count || 0) >= 3) {
+          failedDl++;
+          groupOrder = 1;
+          statusBadge = '<span class="badge bg-red text-white" title="已连续下载失败 ' + (item.fail_count || 3) + ' 次，停止自动重试">下载失败</span>';
+          actionHtml =
+            '<button type="button" class="btn btn-sm btn-ghost-azure py-0 px-2 me-1" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'reset_failed\')">重试</button>' +
+            '<button type="button" class="btn btn-sm btn-ghost-secondary py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'mark_downloaded\')">标为已下</button>';
+        } else if (item.episode_key && seenActiveEpisodes[item.episode_key]) {
+          dupSkip++;
+          groupOrder = 3;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-yellow-lt">同集跳过</span>';
         } else {
           willDl++;
           groupOrder = 0;
-          if (item.episode_key) seenEpisodes[item.episode_key] = true;
-          statusBadge = '<span class="badge bg-green text-white">会下载</span>';
+          if (item.episode_key) seenActiveEpisodes[item.episode_key] = true;
+          var dlLabel = "会下载";
+          if (rev > 1 && (item.recorded_version || 0) > 0) {
+            dlLabel = "会下载 (v" + rev + "修正)";
+          } else if (rev > 1) {
+            dlLabel = "会下载 (v" + rev + ")";
+          } else if ((item.fail_count || 0) > 0) {
+            dlLabel = "会下载 (重试" + item.fail_count + "/3)";
+          }
+          statusBadge = '<span class="badge bg-green text-white">' + dlLabel + '</span>';
+          actionHtml = '<button type="button" class="btn btn-sm btn-ghost-secondary py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'mark_downloaded\')">标为已下</button>';
         }
       }
 
@@ -1037,10 +1089,12 @@
         groupOrder: groupOrder,
         sea: epTuple[0],
         ep: epTuple[1],
+        rev: rev,
         origIdx: idx,
         html: '<tr class="' + rowClass + '">' +
           '<td class="w-1 text-nowrap">' + statusBadge + '</td>' +
-          '<td>' + epTag + safeTitle + sizeTag + '</td>' +
+          '<td>' + epTag + revTag + safeTitle + sizeTag + '</td>' +
+          '<td class="w-1 text-nowrap text-end">' + actionHtml + '</td>' +
           '</tr>'
       });
     }
@@ -1049,6 +1103,7 @@
       if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
       if (a.sea !== b.sea) return a.sea - b.sea;
       if (a.ep !== b.ep) return a.ep - b.ep;
+      if (a.rev !== b.rev) return b.rev - a.rev;
       return a.origIdx - b.origIdx;
     });
 
@@ -1057,12 +1112,14 @@
       rowsHtml += evaluatedRows[k].html;
     }
 
+    var failedSeg = failedDl > 0 ? (' · <span class="text-red fw-bold">下载失败 ' + failedDl + ' 条</span>') : '';
     $("#mikan_preview_summary").html(
       '共 <strong>' + MIKAN_PREVIEW_CACHE.length + '</strong> 条种子：' +
-      '<span class="text-green fw-bold">会下载 ' + willDl + ' 条</span> · ' +
-      '<span class="text-azure">已下载过 ' + alreadyDl + ' 条</span> · ' +
-      '<span class="text-yellow">同集防重跳过 ' + dupSkip + ' 条</span> · ' +
-      '<span class="text-muted">过滤排除 ' + filteredOut + ' 条</span>'
+      '<span class="text-green fw-bold">会下载 ' + willDl + ' 条</span>' +
+      failedSeg +
+      ' · <span class="text-azure">已下载过 ' + alreadyDl + ' 条</span>' +
+      ' · <span class="text-yellow">同集跳过 ' + dupSkip + ' 条</span>' +
+      ' · <span class="text-muted">过滤排除 ' + filteredOut + ' 条</span>'
     );
     $("#mikan_preview_tbody").html(rowsHtml);
   }
@@ -1070,13 +1127,12 @@
   function collect_mikan_modal_payload() {
     var qInc = [];
     $(".mikan-quick-inc:checked").each(function () { qInc.push($(this).val()); });
-    var qExc = [];
-    $(".mikan-quick-exc:checked").each(function () { qExc.push($(this).val()); });
     var isManualDirty = $("#mikan_sub_total_ep").data("manualDirty") === "1";
     var totalEpRaw = ($("#mikan_sub_total_ep").val() || "").toString().trim();
+    var subId = ($("#mikan_sub_id").val() || "").trim();
 
     var payload = {
-      id: $("#mikan_sub_id").val(),
+      id: subId,
       poster: $("#mikan_sub_poster").val(),
       image: $("#mikan_sub_image").val(),
       bangumi_url: $("#mikan_sub_bangumi_url").val(),
@@ -1092,12 +1148,19 @@
       enabled: $("#mikan_sub_enabled").prop("checked"),
       auto_delete_on_complete: $("#mikan_sub_auto_complete").prop("checked"),
       hidden: $("#mikan_sub_hidden").prop("checked"),
-      format_filter: $("#mikan_filter_format").val(),
       quick_includes: qInc,
-      quick_excludes: qExc,
       custom_include: ($("#mikan_custom_include").val() || "").trim(),
       custom_exclude: ($("#mikan_custom_exclude").val() || "").trim()
     };
+    if (!subId) {
+      var initEps = Object.keys(MIKAN_NEW_DL_EPISODES);
+      var initEncs = Object.keys(MIKAN_NEW_DL_ENCLOSURES);
+      if (initEps.length || initEncs.length) {
+        payload.downloaded_episodes = initEps;
+        payload.downloaded_enclosures = initEncs;
+        payload.episode_versions = Object.assign({}, MIKAN_NEW_DL_EPISODES);
+      }
+    }
     if (isManualDirty && totalEpRaw !== "") {
       payload.total_episodes = totalEpRaw;
       payload.manual_total_episodes = true;
@@ -1115,6 +1178,7 @@
     ajax_post("save_mikan_sub", payload, function (ret) {
       $("#mikan_save_btn").prop("disabled", false).text("保存");
       if (ret.code === 0) {
+        MIKAN_MODAL_STATE_DIRTY = false;
         window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
         $("#modal-mikan-edit").modal("hide");
         window_history_refresh();
@@ -1160,6 +1224,7 @@
     var subId = $("#mikan_sub_id").val();
     if (!subId) return;
     ajax_post("batch_mikan_sub", { ids: [subId], action: "clear_history" }, function (ret) {
+      MIKAN_MODAL_STATE_DIRTY = true;
       if (MIKAN_PREVIEW_LOADED) {
         load_mikan_rss_preview();
       }
@@ -1262,6 +1327,14 @@
       }
     });
   }
+
+  $("#modal-mikan-edit").on("hidden.bs.modal", function () {
+    if (MIKAN_MODAL_STATE_DIRTY) {
+      MIKAN_MODAL_STATE_DIRTY = false;
+      window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
+      window_history_refresh();
+    }
+  });
 
   apply_mikan_bulb_state();
 </script>
