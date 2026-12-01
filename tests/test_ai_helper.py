@@ -980,7 +980,7 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
 class TestV40SlimmingAndCompatibility(unittest.TestCase):
     def test_version_and_slimmed_manifests(self):
         import version
-        self.assertEqual(version.APP_VERSION, "v4.1")
+        self.assertEqual(version.APP_VERSION, "v4.2")
 
         pkg_txt = (ROOT_DIR / "package_list.txt").read_text(encoding="utf-8")
         for removed in ("chromium-chromedriver", "xvfb", "ffmpeg"):
@@ -2020,6 +2020,246 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertFalse(is_ova("/dl/Show/SPs/[VCB-Studio] Show [NCOP1][1080p].mkv"))
         self.assertFalse(is_ova("/dl/Show/[LoliHouse] Show - 01 [1080p].mkv"))
         self.assertFalse(is_ova("/dl/Movies/Spider-Man.2002.1080p.BluRay.mkv"))
+
+    def test_mikan_single_item_download_and_per_sub_disable_offset(self):
+        mgr, dl_instance, rss_instance, media_instance, _, _, _ = self._load_mikan_manager()
+
+        Config.openai_cfg = {"smart_episode_offset": True}
+
+        multi_season_tmdb = {
+            "id": 99001,
+            "name": "测试连号续作",
+            "seasons": [
+                {"season_number": 1, "episode_count": 12},
+                {"season_number": 2, "episode_count": 2},  # 模拟第 2 季刚播到第 2 集，TMDB 剧集表尚不完整
+            ],
+        }
+        media_instance.get_tmdb_info.return_value = multi_season_tmdb
+        media_instance.map_episode_with_tmdb_seasons.side_effect = (
+            lambda tmdb_info, cur_season, begin_ep, end_ep=None, **kw: (2, begin_ep - 12, None)
+            if (cur_season == 2 and begin_ep > 12)
+            else (cur_season, begin_ep, end_ep)
+        )
+
+        _, _, sub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=7001&subgroupid=301",
+            "name": "测试连号续作",
+            "subgroup_name": "LoliHouse",
+            "tmdbid": "99001",
+            "season": 2,
+            "enabled": False,
+        })
+        mgr.update_subscription({"id": sub["id"], "season": 2})
+
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[LoliHouse] 测试连号续作 - 13 [简繁日内封][1080p]", "enclosure": "https://mikan/s2_13_soft.torrent", "size": 500},
+            {"title": "[LoliHouse] 测试连号续作 - 13 [简日内嵌][1080p]", "enclosure": "https://mikan/s2_13_hard.torrent", "size": 450},
+            {"title": "[LoliHouse] 测试连号续作 - 14 [简繁日内封][1080p]", "enclosure": "https://mikan/s2_14_soft.torrent", "size": 500},
+        ]
+
+        # 1. 全局开启偏移且单卡未禁用时：13 -> S02E01，14 -> S02E02，且第二次直接走订阅卡缓存 cached_ep_offset（不重复调 map_episode_with_tmdb_seasons）
+        items_1 = mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))
+        self.assertEqual(items_1[0]["episode_key"], "S02E01")
+        self.assertEqual(items_1[2]["episode_key"], "S02E02")
+        self.assertEqual(media_instance.map_episode_with_tmdb_seasons.call_count, 1)
+
+        # 再次拉取预览：100% 走订阅卡 cached_ep_offset 缓存，调用次数保持 1 次不增加！
+        items_2 = mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))
+        self.assertEqual(items_2[0]["episode_key"], "S02E01")
+        self.assertEqual(media_instance.map_episode_with_tmdb_seasons.call_count, 1)
+
+        # 2. 在预览里点击单行「下载」按钮直接下载第 13 集（S02E01）的简繁日内封版
+        d_code, d_msg, d_sub, archived = mgr.download_single_item(
+            sub_id=sub["id"],
+            title=items_1[0]["title"],
+            enclosure=items_1[0]["enclosure"],
+            size=500,
+            episode_key=items_1[0]["episode_key"],
+        )
+        self.assertEqual(d_code, 0)
+        self.assertFalse(archived)
+        self.assertIn("已推送下载", d_msg)
+        self.assertEqual(d_sub["downloaded_episodes"], ["S02E01"])
+        preview_after_dl = {x["enclosure"]: x for x in mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))}
+        self.assertTrue(preview_after_dl["https://mikan/s2_13_soft.torrent"]["exact_downloaded"])
+        self.assertTrue(preview_after_dl["https://mikan/s2_13_hard.torrent"]["episode_skipped"])
+        self.assertFalse(preview_after_dl["https://mikan/s2_13_hard.torrent"]["exact_downloaded"])
+
+        # 3. 勾选单卡「禁用季集偏移」：立即清空 cached_ep_offset 且原样保留 S02E13，同时对 FileTransfer 报告禁用偏移
+        mgr.update_subscription({"id": sub["id"], "disable_episode_offset": True})
+        disabled_sub = mgr.get_subscription(sub["id"])
+        self.assertTrue(disabled_sub["disable_episode_offset"])
+        self.assertIsNone(disabled_sub["cached_ep_offset"])
+        self.assertTrue(mgr.is_offset_disabled_for_download(tmdbid="99001", site="Mikan-LoliHouse", season=2))
+        items_disabled = mgr.fetch_rss_items(disabled_sub)
+        self.assertEqual(items_disabled[2]["episode_key"], "S02E14")
+
+        Config.openai_cfg = {}
+
+    def test_smart_episode_offset_bidirectional_and_collection_txt(self):
+        import ast
+        import os
+        import tempfile
+        from app.helper.openai_helper import OpenAiHelper
+
+        # A. 验证 Media 双向季集映射与双层缓存（离线 AI + Tavily 识别单季长篇分季偏移）
+        media_cls, _ = _load_media_class()
+        m = media_cls()
+        m.meta = MagicMock()
+        m.meta.get_meta_data_by_key.return_value = {}
+        m._season_ep_cache.clear()
+        m._cour_offset_cache.clear()
+        m.openai = OpenAiHelper()
+
+        # 方向 A1：TMDB 多季（S01=12, S02=2 刚开播未录全），字幕组 S2 发连号 13 -> S02E01；而正常 S2 发 03 -> 保持 S02E03 不误推
+        tv_multi = {
+            "id": 88001,
+            "name": "连号测试番",
+            "seasons": [
+                {"season_number": 1, "episode_count": 12},
+                {"season_number": 2, "episode_count": 2},
+                {"season_number": 3, "episode_count": 1},
+            ],
+        }
+        self.assertEqual(m.map_episode_with_tmdb_seasons(tv_multi, cur_season=2, begin_ep=13), (2, 1, None))
+        self.assertEqual(m.map_episode_with_tmdb_seasons(tv_multi, cur_season=2, begin_ep=3), (2, 3, None))
+        # 24 集半年番包内含 01~24（min_ep_in_season=1）：第 13 集保持 S02E13 不误减
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(tv_multi, cur_season=2, begin_ep=13, min_ep_in_season=1),
+            (2, 13, None),
+        )
+
+        # 方向 A2：3 季全集平铺连号 01~37（S01=12, S02=12, S03=13）
+        tv_three = {
+            "id": 88002,
+            "name": "三季连号大包",
+            "seasons": [
+                {"season_number": 1, "episode_count": 12},
+                {"season_number": 2, "episode_count": 12},
+                {"season_number": 3, "episode_count": 13},
+            ],
+        }
+        self.assertEqual(m.map_episode_with_tmdb_seasons(tv_three, cur_season=1, begin_ep=1), (1, 1, None))
+        self.assertEqual(m.map_episode_with_tmdb_seasons(tv_three, cur_season=1, begin_ep=13), (2, 1, None))
+        self.assertEqual(m.map_episode_with_tmdb_seasons(tv_three, cur_season=1, begin_ep=25), (3, 1, None))
+
+        # 方向 B1：TMDB 只有 1 季（50 集），本地下载了字幕组拆的 3 季包（S1=10集, S2=12集）-> 0 请求直接累加
+        tv_merged = {
+            "id": 88003,
+            "name": "单季长篇番",
+            "original_name": "Long Anime",
+            "seasons": [{"season_number": 1, "episode_count": 52}],
+        }
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(
+                tv_merged, cur_season=3, begin_ep=1, local_season_counts={1: 10, 2: 12, 3: 12}
+            ),
+            (1, 23, None),
+        )
+
+        # 方向 B2：仅单独下载字幕组第 2 季（S02E01），通过「离线 AI + Tavily」推理出第 2 季从总第 14 集开始（offset=+13）
+        Config.laboratory_cfg = {"chatgpt_enable": True}
+        Config.openai_cfg = {
+            "provider": "local",
+            "api_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen2.5:7b",
+            "web_search": False,
+            "tavily_enable": True,
+            "tavily_api_key": "tvly-key",
+            "smart_episode_offset": True,
+        }
+        m.openai.init_config()
+        OpenAiHelper._tavily_cache.clear()
+        m.get_tmdb_season_episodes = MagicMock(return_value=[
+            {"episode_number": 13, "air_date": "2022-12-26", "name": "THE BLADE IS ME"},
+            {"episode_number": 14, "air_date": "2023-07-08", "name": "THE LAST 9DAYS"},
+        ])
+
+        post_calls = []
+
+        def fake_tavily_and_local_ai(url, headers=None, json=None, **kw):
+            post_calls.append(url)
+            if "tavily.com" in url:
+                return _make_response(200, {
+                    "answer": "第2期（诀别谭）为总第14话至第26话。",
+                    "results": [{"title": "剧集列表", "url": "https://bgm.tv", "content": "Part 2 starts at Episode 14"}],
+                })
+            return _make_response(200, {"choices": [{"message": {"content": '{"start_episode": 14}'}}]})
+
+        with patch.object(requests, "post", side_effect=fake_tavily_and_local_ai):
+            res_ep1 = m.map_episode_with_tmdb_seasons(tv_merged, cur_season=2, begin_ep=1, sample_name="[Sub] Show S02E01.mkv")
+            self.assertEqual(res_ep1, (1, 14, None))
+            self.assertEqual(len(post_calls), 2)  # 1 次 Tavily + 1 次离线本地 AI
+
+            # 紧接着处理第 2 集 S02E02：命中 90 天偏移长缓存，0 次 Tavily、0 次 AI、0 次 TMDB 分集查询！
+            res_ep2 = m.map_episode_with_tmdb_seasons(tv_merged, cur_season=2, begin_ep=2, sample_name="[Sub] Show S02E02.mkv")
+            self.assertEqual(res_ep2, (1, 15, None))
+            self.assertEqual(len(post_calls), 2)
+            self.assertEqual(m.get_tmdb_season_episodes.call_count, 1)
+
+        # B. 验证合集目录元数据扫描（0字节读内容）与 AI 结构说明生成
+        ft_path = Path(__file__).resolve().parents[1] / "app" / "filetransfer.py"
+        ft_tree = ast.parse(ft_path.read_text(encoding="utf-8"))
+        ft_ns = {"os": os, "re": __import__("re")}
+        for node in ft_tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_BONUS_COLLECTION_RE" for t in node.targets):
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ft_ns)
+            elif isinstance(node, ast.FunctionDef) and node.name == "collect_collection_folder_manifest":
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ft_ns)
+        collect_manifest = ft_ns["collect_collection_folder_manifest"]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 单集普通下载文件夹：is_collection=False，绝不触发 AI
+            single_dir = os.path.join(tmpdir, "SingleEp")
+            os.makedirs(single_dir)
+            ep_f = os.path.join(single_dir, "[LoliHouse] Show - 01.mkv")
+            Path(ep_f).write_bytes(b"x" * 100)
+            m_single = collect_manifest(single_dir, [{"src_abs": ep_f, "dest_abs": "/lib/Show/Season 1/S01E01.mkv", "media_root": "/lib/Show"}])
+            self.assertFalse(m_single["is_collection"])
+
+            # 含 CDs / Radio CD / Scans / SPs 的 BDRip 合集文件夹：is_collection=True 且精确区分已转移与未转移
+            bd_dir = os.path.join(tmpdir, "[VCB-Studio] Show BDRip")
+            os.makedirs(os.path.join(bd_dir, "SPs"))
+            os.makedirs(os.path.join(bd_dir, "CDs", "Radio CD"))
+            os.makedirs(os.path.join(bd_dir, "Scans"))
+            f_ep1 = os.path.join(bd_dir, "[VCB-Studio] Show [01].mkv")
+            f_ova = os.path.join(bd_dir, "SPs", "[VCB-Studio] Show [OVA].mkv")
+            f_ncop = os.path.join(bd_dir, "SPs", "[VCB-Studio] Show [NCOP1].mkv")
+            f_ost = os.path.join(bd_dir, "CDs", "OST_01.flac")
+            f_radio = os.path.join(bd_dir, "CDs", "Radio CD", "Vol1.flac")
+            f_scan = os.path.join(bd_dir, "Scans", "Booklet_01.jpg")
+            for p in (f_ep1, f_ova, f_ncop, f_ost, f_radio, f_scan):
+                Path(p).write_bytes(b"z" * 256)
+
+            m_col = collect_manifest(
+                bd_dir,
+                transferred_records=[
+                    {"src_abs": f_ep1, "dest_abs": "/lib/Show/Season 1/Show - S01E01.mkv", "media_root": "/lib/Show"},
+                    {"src_abs": f_ova, "dest_abs": "/lib/Show/Specials/[VCB-Studio] Show [OVA].mkv", "media_root": "/lib/Show"},
+                ],
+                skipped_peripherals=[f_ncop],
+            )
+            self.assertTrue(m_col["is_collection"])
+            self.assertEqual(len(m_col["transferred_items"]), 2)
+            self.assertEqual(m_col["skipped_peripherals"], ["SPs/[VCB-Studio] Show [NCOP1].mkv"])
+            self.assertTrue(any("CDs/Radio CD/Vol1.flac" in x for x in m_col["all_rel_files"]))
+
+            with patch.object(
+                requests,
+                "post",
+                return_value=_make_response(200, {"choices": [{"message": {"content": "一、【合集内容概览】：含正片、OVA、OST及Radio CD。"}}]}),
+            ):
+                txt_summary = m.openai.generate_folder_structure_summary(
+                    show_title="测试番 (2025)",
+                    src_root_name="[VCB-Studio] Show BDRip",
+                    all_rel_files=m_col["all_rel_files"],
+                    transferred_items=m_col["transferred_items"],
+                    skipped_peripherals=m_col["skipped_peripherals"],
+                )
+                self.assertIn("Radio CD", txt_summary)
+
+        Config.laboratory_cfg = {}
+        Config.openai_cfg = {}
 
 
 if __name__ == "__main__":

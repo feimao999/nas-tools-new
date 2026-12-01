@@ -254,6 +254,7 @@ class WebAction:
             "get_mikan_userscript": self.__get_mikan_userscript,
             "rescrape_mikan_tmdb": self.__rescrape_mikan_tmdb,
             "mark_mikan_item_state": self.__mark_mikan_item_state,
+            "download_mikan_item": self.__download_mikan_item,
             "delete_mikan_history": self.__delete_mikan_history,
             "re_mikan_history": self.__re_mikan_history,
         }
@@ -5509,6 +5510,19 @@ class WebAction:
             episode_keys=episode_keys,
         )
         return {"code": code, "msg": msg, "item": item}
+
+    @staticmethod
+    def __download_mikan_item(data):
+        payload = data or {}
+        code, msg, item, archived = MikanManager().download_single_item(
+            sub_id=str(payload.get("id") or "").strip(),
+            title=str(payload.get("title") or "").strip(),
+            enclosure=str(payload.get("enclosure") or "").strip(),
+            link=str(payload.get("link") or "").strip(),
+            size=payload.get("size") or 0,
+            episode_key=str(payload.get("episode_key") or "").strip(),
+        )
+        return {"code": code, "msg": msg, "item": item, "archived": archived}
 
     @staticmethod
     def __delete_mikan_history(data):

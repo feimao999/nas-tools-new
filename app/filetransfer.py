@@ -12,6 +12,7 @@ import log
 from app.conf import ModuleConf
 from app.helper import DbHelper, ProgressHelper
 from app.helper import ThreadHelper
+from app.helper.openai_helper import OpenAiHelper
 from app.media import Media, Category, Scraper
 from app.media.meta import MetaInfo
 from app.message import Message
@@ -114,6 +115,115 @@ def is_ova_or_special_video(file_item: str, media=None) -> bool:
     if pname and _OVA_SPECIAL_DIR_RE.match(pname):
         return True
     return bool(_OVA_SPECIAL_NAME_RE.search(stem))
+
+
+_BONUS_COLLECTION_RE = re.compile(
+    r"(?:CDs?|OST|Soundtrack|Radio|Drama|Scans?|Booklets?|SPs?|Specials?|Menus?|BDMV|\.(?:flac|wav|ape|cue|mka|tak|tta|png|jpg|webp|pdf|zip|rar|7z)$)",
+    re.I,
+)
+
+
+def collect_collection_folder_manifest(
+    src_dir: str,
+    transferred_records: list,
+    skipped_peripherals: list = None,
+    min_total_files: int = 12,
+    max_scan_files: int = 1000,
+) -> dict:
+    """
+    仅通过目录与文件名元数据（0 字节读取文件内容）盘点多文件合集目录：
+    返回 {"is_collection": bool, "all_rel_files": [...], "transferred_items": [...], "skipped_peripherals": [...]}
+    """
+    result = {
+        "is_collection": False,
+        "all_rel_files": [],
+        "transferred_items": [],
+        "skipped_peripherals": [],
+    }
+    if not src_dir or not os.path.isdir(src_dir):
+        return result
+
+    seen_rel = {}
+    has_bonus_hint = False
+
+    def _fmt_size(n_bytes: int) -> str:
+        if n_bytes >= 1024 ** 3:
+            return f"{n_bytes / (1024 ** 3):.2f}GB"
+        if n_bytes >= 1024 ** 2:
+            return f"{n_bytes / (1024 ** 2):.1f}MB"
+        if n_bytes >= 1024:
+            return f"{n_bytes / 1024:.0f}KB"
+        return f"{n_bytes}B"
+
+    scanned = 0
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = [d for d in sorted(dirs) if not d.startswith(".") and d.lower() not in ("@eadir", "thumbs", "$recycle.bin")]
+        for d_name in dirs:
+            if _BONUS_COLLECTION_RE.search(d_name):
+                has_bonus_hint = True
+        for fname in sorted(files):
+            if fname.startswith(".") or fname.lower() in ("thumbs.db", "desktop.ini", ".ds_store"):
+                continue
+            full_p = os.path.join(root, fname)
+            rel_p = os.path.relpath(full_p, src_dir).replace("\\", "/")
+            if _BONUS_COLLECTION_RE.search(rel_p):
+                has_bonus_hint = True
+            try:
+                f_sz = os.path.getsize(full_p)
+            except OSError:
+                f_sz = 0
+            seen_rel[rel_p] = f"{rel_p} ({_fmt_size(f_sz)})"
+            scanned += 1
+            if scanned >= max_scan_files:
+                break
+        if scanned >= max_scan_files:
+            break
+
+    # 兼容 MOVE 模式（已移走的原文件路径同样并入总清单）
+    transferred_out = []
+    for rec in (transferred_records or []):
+        src_abs = rec.get("src_abs") or ""
+        dest_abs = rec.get("dest_abs") or ""
+        media_root = rec.get("media_root") or ""
+        if src_abs:
+            try:
+                rel_src = os.path.relpath(src_abs, src_dir).replace("\\", "/")
+            except ValueError:
+                rel_src = os.path.basename(src_abs)
+            if not rel_src.startswith("..") and rel_src not in seen_rel:
+                sz_val = int(rec.get("size") or 0)
+                seen_rel[rel_src] = f"{rel_src} ({_fmt_size(sz_val)})"
+        else:
+            rel_src = ""
+        if dest_abs and media_root:
+            try:
+                rel_dest = os.path.relpath(dest_abs, media_root).replace("\\", "/")
+            except ValueError:
+                rel_dest = os.path.basename(dest_abs)
+        else:
+            rel_dest = os.path.basename(dest_abs)
+        if rel_src or rel_dest:
+            transferred_out.append({"source": rel_src, "library_dest": rel_dest})
+
+    skipped_rel = []
+    for sp in (skipped_peripherals or []):
+        try:
+            r_sp = os.path.relpath(sp, src_dir).replace("\\", "/")
+        except ValueError:
+            r_sp = os.path.basename(sp)
+        skipped_rel.append(r_sp)
+        if not r_sp.startswith("..") and r_sp not in seen_rel:
+            seen_rel[r_sp] = r_sp
+
+    all_list = [seen_rel[k] for k in sorted(seen_rel.keys())]
+    is_col = (len(all_list) >= min_total_files) or (len(all_list) >= 4 and has_bonus_hint)
+    result.update({
+        "is_collection": is_col,
+        "all_rel_files": all_list,
+        "transferred_items": transferred_out,
+        "skipped_peripherals": skipped_rel,
+    })
+    return result
 
 
 @singleton
@@ -647,6 +757,7 @@ class FileTransfer:
             rmt_mode = self._default_rmt_mode
 
         # 检查下载记录，是否有已识别的信息
+        allow_smart_offset = True
         if not tmdb_info and not ignore_download_history:
             download_info = self.dbhelper.get_download_history_by_path(in_path)
             if not download_info and os.path.isfile(in_path):
@@ -658,6 +769,20 @@ class FileTransfer:
                          f"类型：{download_info.TYPE}")
                 media_type = MediaType.MOVIE if download_info.TYPE in MovieTypes else MediaType.TV
                 tmdb_info = self.media.get_tmdb_info(mtype=media_type, tmdbid=download_info.TMDBID)
+                if season is None and media_type != MediaType.MOVIE and getattr(download_info, "SE", None):
+                    m_dl_sea = re.match(r"^S(\d{1,2})", str(download_info.SE or "").strip(), re.I)
+                    if m_dl_sea and int(m_dl_sea.group(1)) > 0:
+                        season = int(m_dl_sea.group(1))
+                try:
+                    from app.mikan import MikanManager
+                    if MikanManager().is_offset_disabled_for_download(
+                        tmdbid=download_info.TMDBID,
+                        site=getattr(download_info, "SITE", ""),
+                        season=season,
+                    ):
+                        allow_smart_offset = False
+                except Exception:
+                    pass
 
         # 成功标识
         success_flag = True
@@ -727,11 +852,13 @@ class FileTransfer:
                 return __finish_transfer(True, "没有新文件需要处理")
 
         # 过滤掉纯周边视频（NCOP / NCED / PV / CM / Menu / Preview），既不转移进媒体库也不落入未识别目录
+        skipped_peripheral_files = []
         if not udf_flag and not bluray_disk_dir:
             filtered_files = []
             for f_item in file_list:
                 if not os.path.isdir(f_item) and is_peripheral_extra_video(f_item):
                     log.info("【Rmt】跳过周边视频（NCOP/NCED/PV/CM/Menu）：%s" % os.path.basename(f_item))
+                    skipped_peripheral_files.append(f_item)
                     if in_from == SyncType.MON:
                         self.dbhelper.insert_transfer_blacklist(f_item)
                     continue
@@ -741,7 +868,14 @@ class FileTransfer:
                 return __finish_transfer(True, "已跳过周边预告/片头片尾视频")
 
         # API搜索出媒体信息，传入一个文件列表，得出每一个文件的名称，这里是当前目录下所有的文件了
-        Medias = self.media.get_media_info_on_files(file_list, tmdb_info, media_type, season, episode[0])
+        Medias = self.media.get_media_info_on_files(
+            file_list,
+            tmdb_info,
+            media_type,
+            season,
+            episode[0],
+            allow_smart_offset=allow_smart_offset,
+        )
         if not Medias:
             log.error("【Rmt】搜索媒体信息出错！")
             return __finish_transfer(False, "搜索媒体信息出错")
@@ -757,6 +891,7 @@ class FileTransfer:
 
         # 电视剧可能有多集，如果在循环里发消息就太多了，要在外面发消息
         message_medias = {}
+        transferred_records = []
 
         # 处理识别后的每一个文件或单个文件夹
         for file_item, media in Medias.items():
@@ -862,6 +997,13 @@ class FileTransfer:
                             alert_messages.append(error_message)
                         continue
                     media.set_season(0)
+                    transferred_records.append({
+                        "src_abs": file_item,
+                        "dest_abs": special_dest_file,
+                        "media_root": media_root_dir,
+                        "show_title": media.get_title_string(),
+                        "size": media.size,
+                    })
                     self.dbhelper.insert_transfer_history(
                         in_from=in_from,
                         rmt_mode=rmt_mode,
@@ -1026,6 +1168,15 @@ class FileTransfer:
                                                              append_to_response="all"))
                 # 输出路径
                 out_path = new_file if not bluray_disk_dir else ret_dir_path
+                if not bluray_disk_dir and ret_dir_path:
+                    show_root = ret_dir_path if media.type == MediaType.MOVIE else os.path.dirname(ret_dir_path)
+                    transferred_records.append({
+                        "src_abs": file_item,
+                        "dest_abs": out_path,
+                        "media_root": show_root,
+                        "show_title": media.get_title_string(),
+                        "size": media.size,
+                    })
                 # 转移历史记录
                 self.dbhelper.insert_transfer_history(
                     in_from=in_from,
@@ -1103,6 +1254,20 @@ class FileTransfer:
                 ExceptionUtils.exception_traceback(err)
                 log.error("【Rmt】文件转移时发生错误：%s - %s" % (str(err), traceback.format_exc()))
         # 循环结束
+        # 多文件合集目录转移完成后：若开启「合集文件夹生成 AI 结构说明 (.txt)」，扫描原目录文件名树并在番剧根目录写入说明文件
+        if (
+            transferred_records
+            and os.path.isdir(in_path)
+            and not bluray_disk_dir
+            and rmt_mode not in ModuleConf.REMOTE_RMT_MODES
+            and bool((Config().get_config("openai") or {}).get("folder_summary_txt"))
+        ):
+            self.__maybe_write_collection_summary_txt(
+                src_dir=in_path,
+                transferred_records=transferred_records,
+                skipped_peripherals=skipped_peripheral_files,
+            )
+
         # 统计完成情况，发送通知
         if message_medias:
             if self._simplify_library_notification:
@@ -1132,6 +1297,61 @@ class FileTransfer:
                 log.info("【Rmt】目录下已无媒体文件及正在下载的文件，移动模式下删除目录：%s" % in_path)
                 shutil.rmtree(in_path)
         return __finish_transfer(success_flag, error_message)
+
+    def __maybe_write_collection_summary_txt(
+        self,
+        src_dir: str,
+        transferred_records: list,
+        skipped_peripherals: list = None,
+    ):
+        """
+        在整个合集目录转移完成后，结合真实转移清单与原目录文件名结构（0字节读取文件内容）生成《文件夹内容说明.txt》
+        """
+        try:
+            primary_root = ""
+            show_title = ""
+            for rec in (transferred_records or []):
+                if rec.get("media_root"):
+                    primary_root = rec["media_root"]
+                    show_title = rec.get("show_title") or ""
+                    break
+            if not primary_root or not os.path.isdir(primary_root):
+                return
+            txt_path = os.path.join(primary_root, "文件夹内容说明.txt")
+            if os.path.exists(txt_path):
+                return
+
+            manifest = collect_collection_folder_manifest(
+                src_dir=src_dir,
+                transferred_records=transferred_records,
+                skipped_peripherals=skipped_peripherals,
+            )
+            if not manifest.get("is_collection"):
+                return
+
+            ai_helper = OpenAiHelper()
+            if not ai_helper.get_state():
+                return
+            summary_body = ai_helper.generate_folder_structure_summary(
+                show_title=show_title or os.path.basename(primary_root),
+                src_root_name=os.path.basename(src_dir.rstrip("/\\")),
+                all_rel_files=manifest["all_rel_files"],
+                transferred_items=manifest["transferred_items"],
+                skipped_peripherals=manifest["skipped_peripherals"],
+            )
+            if not summary_body:
+                return
+
+            header = (
+                f"《{show_title or os.path.basename(primary_root)}》合集文件夹结构与转移说明\n"
+                f"原下载目录：{src_dir}\n"
+                f"{'=' * 56}\n\n"
+            )
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write(header + summary_body + "\n")
+            log.info("【Rmt】已生成合集目录结构说明：%s" % txt_path)
+        except Exception as err:
+            ExceptionUtils.exception_traceback(err)
 
     def transfer_manually(self, s_path, t_path, mode):
         """

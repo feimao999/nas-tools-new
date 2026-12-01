@@ -1,7 +1,9 @@
+import datetime
 import difflib
 import os
 import random
 import re
+import time
 import traceback
 from functools import lru_cache
 
@@ -33,6 +35,10 @@ class Media:
     genre = None
     meta = None
     openai = None
+    _season_ep_cache = {}       # (str(tmdbid), int(season)) -> (expire_ts, [ep_dicts_asc])，短缓存 6 小时
+    _cour_offset_cache = {}     # (str(tmdbid), int(sub_season)) -> (expire_ts, int_offset)，成功结果长缓存 90 天
+    _SEASON_EP_TTL = 6 * 3600
+    _COUR_OFFSET_TTL = 90 * 86400
     _rmt_match_mode = None
     _search_keyword = None
     _search_tmdbweb = None
@@ -461,6 +467,219 @@ class Media:
         ai_priority = bool(openai_cfg.get("ai_priority"))
         ai_enable = bool(laboratory.get("chatgpt_enable")) or ai_priority
         return ai_enable, ai_priority
+
+    @staticmethod
+    def is_smart_offset_enabled() -> bool:
+        openai_cfg = Config().get_config('openai') or {}
+        return bool(openai_cfg.get("smart_episode_offset"))
+
+    def _get_cached_season_episodes(self, tmdbid, season: int = 1) -> list:
+        """
+        带 6 小时短缓存读取 TMDB 指定季分集列表（按集号升序）；
+        若新番首日 TMDB 分集尚未录全，6 小时后自动过期重拉，绝不永久锁死残缺数据。
+        """
+        if not tmdbid:
+            return []
+        key = (str(tmdbid), int(season))
+        now = time.time()
+        cached = self._season_ep_cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+        raw_eps = self.get_tmdb_season_episodes(tmdbid=tmdbid, season=int(season)) or []
+        asc_eps = sorted(
+            [e for e in raw_eps if isinstance(e, dict) and e.get("episode_number")],
+            key=lambda x: int(x.get("episode_number") or 0),
+        )
+        if asc_eps:
+            if len(self._season_ep_cache) >= 256:
+                self._season_ep_cache.pop(next(iter(self._season_ep_cache)), None)
+            self._season_ep_cache[key] = (now + self._SEASON_EP_TTL, asc_eps)
+        return asc_eps
+
+    @staticmethod
+    def _infer_offset_from_air_date_gaps(s1_episodes: list, sub_season: int):
+        """
+        离线兜底：当 TMDB Season 1 合并了分割放送多期时，根据相邻两集播出日期间隔 >= 75 天定位第 N 期起始集偏移
+        """
+        if not s1_episodes or int(sub_season) < 2:
+            return None
+        cour_starts = [1]
+        prev_date = None
+        for ep_obj in s1_episodes:
+            ep_num = int(ep_obj.get("episode_number") or 0)
+            ad = str(ep_obj.get("air_date") or "").strip()
+            if ep_num <= 0 or len(ad) < 10:
+                continue
+            try:
+                cur_date = datetime.date.fromisoformat(ad[:10])
+            except ValueError:
+                continue
+            if prev_date is not None and (cur_date - prev_date).days >= 75 and ep_num > cour_starts[-1]:
+                cour_starts.append(ep_num)
+            prev_date = cur_date
+        target_idx = int(sub_season) - 1
+        if target_idx < len(cour_starts):
+            start_ep = cour_starts[target_idx]
+            return (start_ep - 1) if start_ep > 1 else None
+        return None
+
+    def _resolve_merged_s1_offset(self, tmdb_info: dict, sub_season: int, sample_name: str = ""):
+        """
+        解析「TMDB 仅单季（Season 1 多集）、字幕组标 S02/S03...」的正向集数偏移：
+        命中结果长效缓存 90 天（且写入 MetaHelper 持久化）；未命中时不缓存失败结果。
+        """
+        if not isinstance(tmdb_info, dict) or not tmdb_info.get("id") or int(sub_season) < 2:
+            return None
+        tid = str(tmdb_info.get("id"))
+        s_num = int(sub_season)
+        cache_key = (tid, s_num)
+        now = time.time()
+
+        mem_hit = self._cour_offset_cache.get(cache_key)
+        if mem_hit and mem_hit[0] > now and int(mem_hit[1]) > 0:
+            return int(mem_hit[1])
+
+        meta_key = f"[OFFSET]{tid}-S{s_num:02d}"
+        if self.meta:
+            try:
+                persisted = self.meta.get_meta_data_by_key(meta_key) or {}
+                if persisted.get("offset") and int(persisted.get("offset")) > 0:
+                    saved_ts = float(persisted.get("ts") or 0)
+                    if saved_ts <= 0 or (now - saved_ts) < self._COUR_OFFSET_TTL:
+                        off_val = int(persisted["offset"])
+                        self._cour_offset_cache[cache_key] = (now + self._COUR_OFFSET_TTL, off_val)
+                        return off_val
+            except Exception:
+                pass
+
+        s1_eps = self._get_cached_season_episodes(tid, season=1)
+        offset = None
+        ai_enable, _ = self._get_ai_flags()
+        if ai_enable and self.openai and hasattr(self.openai, "resolve_cour_episode_offset"):
+            show_title = str(tmdb_info.get("name") or tmdb_info.get("title") or "").strip()
+            orig_title = str(tmdb_info.get("original_name") or tmdb_info.get("original_title") or "").strip()
+            offset = self.openai.resolve_cour_episode_offset(
+                show_title=show_title,
+                original_title=orig_title,
+                sub_season=s_num,
+                sample_filename=sample_name,
+                s1_episodes=s1_eps,
+            )
+
+        if (offset is None or int(offset) <= 0) and s1_eps:
+            offset = self._infer_offset_from_air_date_gaps(s1_eps, s_num)
+
+        if offset is not None and int(offset) > 0:
+            final_off = int(offset)
+            self._cour_offset_cache[cache_key] = (now + self._COUR_OFFSET_TTL, final_off)
+            if self.meta:
+                try:
+                    self.meta.update_meta_data({meta_key: {"id": int(tid), "offset": final_off, "ts": int(now)}})
+                except Exception:
+                    pass
+            log.info(f"【Meta】智能季集换算：《{tmdb_info.get('name')}》字幕组 S{s_num:02d} -> TMDB S01 偏移 +{final_off}")
+            return final_off
+        return None
+
+    def map_episode_with_tmdb_seasons(
+        self,
+        tmdb_info: dict,
+        cur_season: int,
+        begin_ep: int,
+        end_ep=None,
+        local_season_counts: dict = None,
+        min_ep_in_season: int = None,
+        sample_name: str = "",
+    ) -> tuple:
+        """
+        双向智能季集换算：
+        1) TMDB 分多季（如 S01=12, S02=12）、字幕组发连号（如 13~24 或全集 01~37）-> 自动减前序季集数映射为 S02E01 等；
+        2) TMDB 合并为单季（仅 S01 共 50 集）、字幕组自拆多季（S02E01...）-> 优先累加同包本地前序季集数，否则调用双层缓存 AI/Tavily/播出日断档映射为 S01E(1+offset)。
+        返回: (new_season, new_begin_ep, new_end_ep)
+        """
+        if not isinstance(tmdb_info, dict) or begin_ep is None:
+            return cur_season, begin_ep, end_ep
+        sea = int(cur_season if cur_season is not None else 1)
+        b_ep = int(begin_ep)
+        e_ep = int(end_ep) if end_ep is not None else None
+        if sea <= 0 or b_ep <= 0:
+            return sea, b_ep, e_ep
+
+        raw_seasons = tmdb_info.get("seasons")
+        if raw_seasons is None and tmdb_info.get("id"):
+            full_info = self.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdb_info.get("id"))
+            if isinstance(full_info, dict):
+                raw_seasons = full_info.get("seasons")
+                tmdb_info["seasons"] = raw_seasons or []
+
+        reg_seasons = sorted(
+            [
+                {"season_number": int(s.get("season_number") or 0), "episode_count": int(s.get("episode_count") or 0)}
+                for s in (raw_seasons or [])
+                if isinstance(s, dict) and int(s.get("season_number") or 0) > 0
+            ],
+            key=lambda x: x["season_number"],
+        )
+        if not reg_seasons:
+            return sea, b_ep, e_ep
+
+        season_ep_map = {s["season_number"]: s["episode_count"] for s in reg_seasons}
+        max_tmdb_season = reg_seasons[-1]["season_number"]
+
+        # 方向 B：TMDB 只有第 1 季（max_tmdb_season == 1），但字幕组标了 S02 / S03...
+        if len(reg_seasons) == 1 and max_tmdb_season == 1 and sea >= 2:
+            # B1：若当前转移的是包含 S01..S(sea) 的多季大合集，直接累加包内前序季集数（0 网络请求）
+            if isinstance(local_season_counts, dict) and all(
+                local_season_counts.get(prev_s, 0) > 0 for prev_s in range(1, sea)
+            ):
+                local_off = sum(int(local_season_counts[prev_s]) for prev_s in range(1, sea))
+                new_e = (e_ep + local_off) if e_ep is not None else None
+                return 1, b_ep + local_off, new_e
+
+            # B2：单独下载第 N 季或 Mikan 追更 -> 查 90 天偏移缓存 / 6 小时分集表 + AI/Tavily/断档期
+            resolved_off = self._resolve_merged_s1_offset(tmdb_info, sub_season=sea, sample_name=sample_name)
+            if resolved_off and resolved_off > 0:
+                new_e = (e_ep + resolved_off) if e_ep is not None else None
+                return 1, b_ep + resolved_off, new_e
+            return sea, b_ep, e_ep
+
+        # 方向 A：TMDB 有多季（len >= 2），字幕组按总集数连号命名
+        if len(reg_seasons) >= 2:
+            if sea >= 2 and sea in season_ep_map:
+                # A1：已知属于第 sea 季（如 Mikan 订第2季或 S2 文件夹），但集号是总集数连号（如 13~24）
+                prev_total = sum(s["episode_count"] for s in reg_seasons if s["season_number"] < sea)
+                cur_ep_cnt = season_ep_map.get(sea, 0)
+                # 若同季包内最小集号 <= prev_total（例如本身就是 01~24 的半年番），绝不误减
+                if min_ep_in_season is not None and min_ep_in_season <= prev_total:
+                    return sea, b_ep, e_ep
+                if prev_total > 0 and b_ep > prev_total and (cur_ep_cnt <= 0 or b_ep > cur_ep_cnt):
+                    shifted_b = b_ep - prev_total
+                    shifted_e = (e_ep - prev_total) if (e_ep is not None and e_ep > prev_total) else None
+                    return sea, shifted_b, shifted_e
+            elif sea == 1:
+                # A2：未标季号（默认落到 S01），但集号超出已完结第 1 季总集数（如单独下 13~24，或全集连号 01~37 平铺）
+                s1_cnt = season_ep_map.get(1, 0)
+                if s1_cnt > 0 and b_ep > s1_cnt:
+                    running = 0
+                    for idx_s, s_obj in enumerate(reg_seasons):
+                        s_no = s_obj["season_number"]
+                        s_cnt = s_obj["episode_count"]
+                        is_last = idx_s == len(reg_seasons) - 1
+                        if s_cnt > 0 and b_ep <= running + s_cnt:
+                            shifted_b = b_ep - running
+                            shifted_e = (
+                                (e_ep - running)
+                                if (e_ep is not None and running < e_ep <= running + s_cnt)
+                                else None
+                            )
+                            return s_no, shifted_b, shifted_e
+                        if is_last and b_ep > running:
+                            shifted_b = b_ep - running
+                            shifted_e = (e_ep - running) if (e_ep is not None and e_ep > running) else None
+                            return s_no, shifted_b, shifted_e
+                        running += max(0, s_cnt)
+
+        return sea, b_ep, e_ep
 
     @staticmethod
     def _is_special_name(name):
@@ -1119,7 +1338,8 @@ class Media:
                                 episode_format: EpisodeFormat = None,
                                 language=None,
                                 chinese=True,
-                                append_to_response=None):
+                                append_to_response=None,
+                                allow_smart_offset=True):
         """
         根据文件清单，搜刮TMDB信息，用于文件名称的识别
         :param file_list: 文件清单，如果是列表也可以是单个文件，也可以是一个目录
@@ -1342,7 +1562,9 @@ class Media:
                     meta_info.set_tmdb_info(tmdb_info)
                     if _is_special_path(file_path) and meta_info.type != MediaType.MOVIE:
                         meta_info.set_season(0)
-                    elif season and meta_info.type != MediaType.MOVIE:
+                    elif season and meta_info.type != MediaType.MOVIE and meta_info.begin_season is None:
+                        meta_info.begin_season = int(season)
+                    elif season and meta_info.type != MediaType.MOVIE and not re.search(r"(?:S\d{1,2}|Season\s*\d+|第\s*[0-9一二三四五六七八九十]+\s*[季期])", file_name, re.I):
                         meta_info.begin_season = int(season)
                     if episode_format:
                         begin_ep, end_ep, part = episode_format.split_episode(file_name)
@@ -1358,6 +1580,46 @@ class Media:
             except Exception as err:
                 print(str(err))
                 log.error("【Rmt】发生错误：%s - %s" % (str(err), traceback.format_exc()))
+        # 若启用了全局智能季集偏移换算且未被单任务禁用，对本批次已识别的剧集统一执行双向季集对齐
+        if allow_smart_offset and self.is_smart_offset_enabled() and temp_media_infos:
+            by_tid = {}
+            for fp, mi in temp_media_infos.items():
+                if (
+                    mi
+                    and mi.type != MediaType.MOVIE
+                    and getattr(mi, "tmdb_info", None)
+                    and mi.begin_episode is not None
+                    and mi.begin_season != 0
+                    and not _is_special_path(fp)
+                ):
+                    tid = str(mi.tmdb_info.get("id") or "")
+                    if tid:
+                        by_tid.setdefault(tid, []).append((fp, mi))
+
+            for tid, pairs in by_tid.items():
+                local_sea_eps = {}
+                for _, mi in pairs:
+                    s_val = int(mi.begin_season if mi.begin_season is not None else 1)
+                    if s_val > 0 and mi.begin_episode is not None:
+                        local_sea_eps.setdefault(s_val, set()).add(int(mi.begin_episode))
+                local_sea_counts = {s_k: len(ep_set) for s_k, ep_set in local_sea_eps.items()}
+                min_ep_by_sea = {s_k: min(ep_set) for s_k, ep_set in local_sea_eps.items() if ep_set}
+
+                for fp, mi in pairs:
+                    cur_s = int(mi.begin_season if mi.begin_season is not None else 1)
+                    new_s, new_b_ep, new_e_ep = self.map_episode_with_tmdb_seasons(
+                        tmdb_info=mi.tmdb_info,
+                        cur_season=cur_s,
+                        begin_ep=mi.begin_episode,
+                        end_ep=mi.end_episode,
+                        local_season_counts=local_sea_counts,
+                        min_ep_in_season=min_ep_by_sea.get(cur_s),
+                        sample_name=os.path.basename(fp),
+                    )
+                    mi.begin_season = new_s
+                    mi.begin_episode = new_b_ep
+                    mi.end_episode = new_e_ep
+
         # 按传入顺序返回
         for orig_fp in file_list:
             if orig_fp in temp_media_infos:

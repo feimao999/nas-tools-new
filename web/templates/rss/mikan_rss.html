@@ -365,6 +365,10 @@
               <input class="form-check-input" type="checkbox" id="mikan_sub_hidden">
               <span class="form-check-label">隐藏海报</span>
             </label>
+            <label class="form-check m-0" title="勾选后该番剧不执行全局智能季集偏移换算">
+              <input class="form-check-input" type="checkbox" id="mikan_sub_disable_offset">
+              <span class="form-check-label">禁用季集偏移</span>
+            </label>
           </div>
           <button type="button" class="btn btn-outline-primary" id="mikan_toggle_filter_btn" onclick="toggle_mikan_filter_panel()">
             {{ SVG.filter() }} 过滤与实时预览选项
@@ -737,6 +741,7 @@
     $("#mikan_sub_enabled").prop("checked", {{ 'true' if DefaultSetting.default_enable_download else 'false' }});
     $("#mikan_sub_auto_complete").prop("checked", {{ 'true' if DefaultSetting.auto_complete_delete else 'false' }});
     $("#mikan_sub_hidden").prop("checked", false);
+    $("#mikan_sub_disable_offset").prop("checked", false);
     sync_mikan_enabled_label();
     $(".mikan-quick-inc").prop("checked", false);
     $("#mikan_custom_include").val("");
@@ -785,6 +790,7 @@
       $("#mikan_sub_enabled").prop("checked", !!d.enabled);
       $("#mikan_sub_auto_complete").prop("checked", d.auto_delete_on_complete !== false);
       $("#mikan_sub_hidden").prop("checked", !!d.hidden);
+      $("#mikan_sub_disable_offset").prop("checked", !!d.disable_episode_offset);
       sync_mikan_enabled_label();
 
       $(".mikan-quick-inc").each(function () {
@@ -1085,6 +1091,80 @@
     }, true, false);
   }
 
+  function download_mikan_preview_item(idx, btnEl) {
+    var target = MIKAN_PREVIEW_CACHE[idx];
+    if (!target || !target.enclosure) return;
+    var $btn = $(btnEl);
+    $btn.prop("disabled", true).text("下载中...");
+
+    var executeSingleDownload = function (sid) {
+      ajax_post("download_mikan_item", {
+        id: sid,
+        title: target.title || "",
+        enclosure: target.enclosure || "",
+        link: target.link || "",
+        size: target.size || 0,
+        episode_key: target.episode_key || ""
+      }, function (ret) {
+        if (ret.code !== 0) {
+          target.fail_count = (target.fail_count || 0) + 1;
+          if (target.fail_count >= 3) target.download_failed = true;
+          render_mikan_live_preview();
+          show_fail_modal(ret.msg || "推送下载失败");
+          return;
+        }
+        MIKAN_MODAL_STATE_DIRTY = true;
+        if (ret.archived) {
+          window._mikanKeepBulbOnOnce = MIKAN_SHOW_HIDDEN;
+          $("#modal-mikan-edit").modal("hide");
+          window_history_refresh();
+          show_success_modal(ret.msg || "已推送下载并完结归档");
+          return;
+        }
+        var targetEp = target.episode_key || "";
+        for (var j = 0; j < MIKAN_PREVIEW_CACHE.length; j++) {
+          var it = MIKAN_PREVIEW_CACHE[j];
+          if (it.enclosure === target.enclosure) {
+            it.exact_downloaded = true;
+            it.episode_skipped = false;
+            it.already_downloaded = true;
+            it.download_failed = false;
+            it.fail_count = 0;
+          } else if (targetEp && it.episode_key === targetEp && !it.exact_downloaded) {
+            it.episode_skipped = true;
+            it.already_downloaded = true;
+          }
+        }
+        render_mikan_live_preview();
+      }, true, false);
+    };
+
+    var subId = ($("#mikan_sub_id").val() || "").trim();
+    if (subId) {
+      executeSingleDownload(subId);
+      return;
+    }
+
+    var savePayload = collect_mikan_modal_payload();
+    if (!savePayload.rss_url) {
+      $btn.prop("disabled", false).text("下载");
+      show_fail_modal("请先填写字幕组 RSS 链接");
+      return;
+    }
+    ajax_post("save_mikan_sub", savePayload, function (sret) {
+      if (sret.code !== 0 || !sret.item || !sret.item.id) {
+        $btn.prop("disabled", false).text("下载");
+        show_fail_modal((sret && sret.msg) || "保存订阅失败");
+        return;
+      }
+      var newSid = sret.item.id;
+      $("#mikan_sub_id").val(newSid);
+      $("#mikan_delete_single_btn, #mikan_clear_hist_btn, #mikan_run_single_btn").show();
+      MIKAN_MODAL_STATE_DIRTY = true;
+      executeSingleDownload(newSid);
+    }, true, false);
+  }
+
   function toggle_mikan_preview_item_dl(idx, action) {
     var target = MIKAN_PREVIEW_CACHE[idx];
     if (!target) return;
@@ -1222,6 +1302,10 @@
       var rowClass = "";
       var groupOrder = 4;
 
+      var dlBtnHtml = item.enclosure
+        ? ('<button type="button" class="btn btn-sm btn-ghost-success py-0 px-2 me-1" onclick="download_mikan_preview_item(' + idx + ', this)">下载</button>')
+        : '';
+
       if (item.exact_downloaded) {
         alreadyDl++;
         groupOrder = 2;
@@ -1232,14 +1316,16 @@
         groupOrder = 3;
         rowClass = "text-muted";
         statusBadge = '<span class="badge bg-yellow-lt">已跳过 (总集篇)</span>';
+        actionHtml = dlBtnHtml;
       } else if (item.episode_skipped || item.already_downloaded) {
         dupSkip++;
         groupOrder = 3;
         rowClass = "text-muted";
         statusBadge = '<span class="badge bg-yellow-lt">已跳过</span>';
+        actionHtml = dlBtnHtml;
         if (item.episode_key && !hasExactDlByEp[item.episode_key] && !firstSkippedUnmarkByEp[item.episode_key]) {
           firstSkippedUnmarkByEp[item.episode_key] = true;
-          actionHtml = '<button type="button" class="btn btn-sm btn-ghost-warning py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'unmark_downloaded\')">取消已下</button>';
+          actionHtml += '<button type="button" class="btn btn-sm btn-ghost-warning py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'unmark_downloaded\')">取消已下</button>';
         }
       } else {
         var res = match_item_in_js(item, incList, customInc, customExc);
@@ -1248,16 +1334,19 @@
           groupOrder = 4;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-secondary-lt">' + res.reason + '</span>';
+          actionHtml = dlBtnHtml;
         } else if (item.episode_key && rev < (bestRevByEp[item.episode_key] || 1)) {
           dupSkip++;
           groupOrder = 3;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-yellow-lt">已跳过 (有新版)</span>';
+          actionHtml = dlBtnHtml;
         } else if (item.download_failed || (item.fail_count || 0) >= 3) {
           failedDl++;
           groupOrder = 1;
           statusBadge = '<span class="badge bg-red text-white" title="已连续下载失败 ' + (item.fail_count || 3) + ' 次，停止自动重试">下载失败</span>';
           actionHtml =
+            dlBtnHtml +
             '<button type="button" class="btn btn-sm btn-ghost-azure py-0 px-2 me-1" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'reset_failed\')">重试</button>' +
             '<button type="button" class="btn btn-sm btn-ghost-secondary py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'mark_downloaded\')">标为已下</button>';
         } else if (item.episode_key && seenActiveEpisodes[item.episode_key]) {
@@ -1265,6 +1354,7 @@
           groupOrder = 3;
           rowClass = "text-muted";
           statusBadge = '<span class="badge bg-yellow-lt">已跳过</span>';
+          actionHtml = dlBtnHtml;
         } else {
           willDl++;
           groupOrder = 0;
@@ -1278,7 +1368,9 @@
             dlLabel = "会下载 (重试" + item.fail_count + "/3)";
           }
           statusBadge = '<span class="badge bg-green text-white">' + dlLabel + '</span>';
-          actionHtml = '<button type="button" class="btn btn-sm btn-ghost-secondary py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'mark_downloaded\')">标为已下</button>';
+          actionHtml =
+            dlBtnHtml +
+            '<button type="button" class="btn btn-sm btn-ghost-secondary py-0 px-2" onclick="toggle_mikan_preview_item_dl(' + idx + ', \'mark_downloaded\')">标为已下</button>';
         }
       }
 
@@ -1347,6 +1439,7 @@
       enabled: $("#mikan_sub_enabled").prop("checked"),
       auto_delete_on_complete: $("#mikan_sub_auto_complete").prop("checked"),
       hidden: $("#mikan_sub_hidden").prop("checked"),
+      disable_episode_offset: $("#mikan_sub_disable_offset").prop("checked"),
       quick_includes: qInc,
       custom_include: ($("#mikan_custom_include").val() || "").trim(),
       custom_exclude: ($("#mikan_custom_exclude").val() || "").trim()

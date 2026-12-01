@@ -182,6 +182,10 @@ openai:
   tavily_enable: false
   # 【Tavily API Key】：在 https://tavily.com 免费获取（tvly-...）
   tavily_api_key:
+  # 【启用智能季集偏移换算】：自动对照 TMDB 季集表与 AI/Tavily 换算连号集数（如 13->S02E01）或单季长篇分季偏移
+  smart_episode_offset: false
+  # 【合集文件夹生成 AI 结构说明 (.txt)】：多文件合集目录转移完成后，在番剧根目录生成文件夹结构与附属内容（OST/Radio CD/OVA/扫图等）说明文件
+  folder_summary_txt: false
 
 # 【OCR】
 ocr:

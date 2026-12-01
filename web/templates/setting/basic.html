@@ -583,6 +583,30 @@
                   </label>
                 </div>
               </div>
+              <div class="col-12 col-md-6 col-xl-4">
+                <div class="mb-3">
+                  <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="openai.smart_episode_offset" {% if
+                      Config.openai and Config.openai.smart_episode_offset %}checked{% endif %}>
+                    <span class="form-check-label">启用智能季集偏移换算 <span class="form-help"
+                                                                              title="开启后：遇到字幕组按总集数连号（如第2季标13~24）或 TMDB 单季长篇被拆成多季（如 S02E01 对应 S01E14）时，自动对照 TMDB 季集表与 AI/Tavily 换算正确季集并缓存（Mikan 单番可在编辑弹窗单独禁用）"
+                                                                              data-bs-toggle="tooltip">?</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+              <div class="col-12 col-md-6 col-xl-5">
+                <div class="mb-3">
+                  <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="openai.folder_summary_txt" {% if
+                      Config.openai and Config.openai.folder_summary_txt %}checked{% endif %}>
+                    <span class="form-check-label">合集文件夹生成 AI 结构说明 (.txt) <span class="form-help"
+                                                                                          title="开启后：当转移多文件合集目录（如 BDRip 合集含 OST、Radio CD、OVA、扫图等）完成后，只扫描目录文件名（不读大文件内容），结合真实已转移/未转移清单在番剧根目录生成「文件夹内容说明.txt」"
+                                                                                          data-bs-toggle="tooltip">?</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
           <div class="card-footer">
@@ -1452,11 +1476,17 @@
       $("#laboratory\\.chatgpt_enable").prop("checked", true);
     }
   });
+  $("#openai\\.folder_summary_txt").on("change", function () {
+    if ($(this).prop("checked")) {
+      $("#laboratory\\.chatgpt_enable").prop("checked", true);
+    }
+  });
   $("#laboratory\\.chatgpt_enable").on("change", function () {
     if (!$(this).prop("checked")) {
       $("#openai\\.ai_priority").prop("checked", false);
       $("#openai\\.web_search").prop("checked", false);
       $("#openai\\.tavily_enable").prop("checked", false);
+      $("#openai\\.folder_summary_txt").prop("checked", false);
     }
   });
 

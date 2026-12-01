@@ -342,6 +342,8 @@ class MikanManager:
             "next_tmdb_ep_check_ts": cls._safe_nonneg_int(item.get("next_tmdb_ep_check_ts"), 0),
             "auto_delete_on_complete": cls._to_bool(item.get("auto_delete_on_complete", True)),
             "hidden": cls._to_bool(item.get("hidden", False)),
+            "disable_episode_offset": cls._to_bool(item.get("disable_episode_offset", False)),
+            "cached_ep_offset": item.get("cached_ep_offset") if isinstance(item.get("cached_ep_offset"), dict) else None,
             "enabled": cls._to_bool(item.get("enabled", False)),
             "interval": cls._safe_interval(item.get("interval"), 120),
             "quick_includes": list(item.get("quick_includes") or []),
@@ -1036,6 +1038,8 @@ class MikanManager:
                     "tmdb_ep_check_count": ep_check_cnt,
                     "next_tmdb_ep_check_ts": next_check_ts,
                     "auto_delete_on_complete": defaults.get("auto_complete_delete", True),
+                    "hidden": self._to_bool(payload.get("hidden", False)),
+                    "disable_episode_offset": self._to_bool(payload.get("disable_episode_offset", False)),
                     "enabled": enabled_init,
                     "interval": 120,
                     "quick_includes": payload.get("quick_includes") or [],
@@ -1181,6 +1185,12 @@ class MikanManager:
                 cur["enabled"] = self._to_bool(data.get("enabled"))
             if "hidden" in data:
                 cur["hidden"] = self._to_bool(data.get("hidden"))
+            if "disable_episode_offset" in data:
+                cur["disable_episode_offset"] = self._to_bool(data.get("disable_episode_offset"))
+                if cur["disable_episode_offset"]:
+                    cur["cached_ep_offset"] = None
+            if new_tmdbid != old_tmdbid or new_season != old_season:
+                cur["cached_ep_offset"] = None
             if "auto_delete_on_complete" in data:
                 cur["auto_delete_on_complete"] = self._to_bool(data.get("auto_delete_on_complete"))
             if "interval" in data and data.get("interval") is not None:
@@ -1442,6 +1452,90 @@ class MikanManager:
 
     # -------------------- 过滤匹配与同集去重逻辑 --------------------
 
+    def is_offset_disabled_for_download(self, tmdbid, site: str = "", season=None) -> bool:
+        """
+        判断某个下载记录对应的 Mikan 订阅是否勾选了「禁用季集偏移」
+        """
+        tid = str(tmdbid or "").strip()
+        if not tid:
+            return False
+        site_s = str(site or "").strip()
+        if site_s and not site_s.startswith("Mikan-"):
+            return False
+        for s in self.get_subscriptions():
+            if str(s.get("tmdbid") or "").strip() == tid:
+                if season is not None and int(s.get("season") or 1) != int(season):
+                    continue
+                if s.get("disable_episode_offset"):
+                    return True
+        return False
+
+    def _apply_sub_smart_offset(self, sub: dict, ep_key: str, title: str = "") -> str:
+        """
+        在 Mikan 订阅维度应用智能季集偏移（算过 1 次后直接写入订阅卡 cached_ep_offset 复用，0 重复查询）：
+        若全局开关关闭或该订阅勾选了「禁用季集偏移」，则原样返回 ep_key。
+        """
+        if not ep_key or not isinstance(sub, dict) or sub.get("disable_episode_offset"):
+            return ep_key
+        if not bool((Config().get_config("openai") or {}).get("smart_episode_offset")):
+            return ep_key
+        tmdbid = str(sub.get("tmdbid") or "").strip()
+        if not tmdbid or not tmdbid.isdigit():
+            return ep_key
+        m = re.match(r"^S(\d+)E(\d+)$", ep_key, re.I)
+        if not m:
+            return ep_key
+        sea_num = int(m.group(1))
+        ep_num = int(m.group(2))
+        if sea_num <= 0 or ep_num <= 0:
+            return ep_key
+
+        cached = sub.get("cached_ep_offset")
+        if isinstance(cached, dict) and cached.get("src_season") == sea_num:
+            delta = int(cached.get("delta") or 0)
+            target_sea = int(cached.get("target_season") or sea_num)
+            if delta < 0 and ep_num > abs(delta):
+                return f"S{target_sea:02d}E{ep_num + delta:02d}"
+            if delta > 0:
+                return f"S{target_sea:02d}E{ep_num + delta:02d}"
+
+        # 仅在出现异常信号（季号 >= 2 或集号超出本季合理集数）时才首次查询换算并持久化到该卡
+        total_ep = int(sub.get("total_episodes") or 0)
+        needs_probe = (sea_num >= 2) or (total_ep > 0 and ep_num > total_ep) or (ep_num > 12 and total_ep == 0)
+        if not needs_probe or not hasattr(self.media, "map_episode_with_tmdb_seasons"):
+            return ep_key
+
+        try:
+            tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdbid)
+            if not isinstance(tmdb_info, dict) or not tmdb_info.get("id"):
+                return ep_key
+            new_s, new_ep, _ = self.media.map_episode_with_tmdb_seasons(
+                tmdb_info=tmdb_info,
+                cur_season=sea_num,
+                begin_ep=ep_num,
+                sample_name=title,
+            )
+            if (new_s, new_ep) != (sea_num, ep_num) and new_s > 0 and new_ep > 0:
+                new_off_obj = {
+                    "src_season": sea_num,
+                    "target_season": int(new_s),
+                    "delta": int(new_ep) - int(ep_num),
+                }
+                sub["cached_ep_offset"] = new_off_obj
+                if sub.get("id"):
+                    with _mikan_lock:
+                        subs_all = self.get_subscriptions()
+                        for i_s, item_s in enumerate(subs_all):
+                            if item_s.get("id") == sub["id"]:
+                                item_s["cached_ep_offset"] = new_off_obj
+                                subs_all[i_s] = self._normalize_item(item_s)
+                                self._save_subscriptions(subs_all)
+                                break
+                return f"S{int(new_s):02d}E{int(new_ep):02d}"
+        except Exception:
+            pass
+        return ep_key
+
     @classmethod
     def is_recap_episode(cls, title: str) -> bool:
         """
@@ -1581,6 +1675,8 @@ class MikanManager:
                 continue
             is_recap = self.is_recap_episode(title)
             ep_key = "" if is_recap else self.extract_episode_key(title, default_season=def_season)
+            if ep_key and isinstance(sub_or_url, dict):
+                ep_key = self._apply_sub_smart_offset(sub_or_url, ep_key, title=title)
             rev = self.extract_revision_version(title)
             recorded_ver = 0
             if ep_key:
@@ -1801,8 +1897,14 @@ class MikanManager:
                 if not ep_key and media_info and media_info.begin_episode is not None:
                     sea = media_info.begin_season if media_info.begin_season is not None else def_season
                     ep_key = f"S{int(sea):02d}E{int(media_info.begin_episode):02d}"
+                    ep_key = self._apply_sub_smart_offset(sub, ep_key, title=title)
                     if ep_key in batch_episodes or int(ep_versions.get(ep_key, 0)) >= rev:
                         continue
+                if ep_key and media_info:
+                    m_se_push = re.match(r"^S(\d+)E(\d+)", ep_key, re.I)
+                    if m_se_push:
+                        media_info.begin_season = int(m_se_push.group(1))
+                        media_info.begin_episode = int(m_se_push.group(2))
 
                 media_info.set_torrent_info(
                     size=item.get("size") or 0,
@@ -1867,6 +1969,130 @@ class MikanManager:
             return 0, downloaded_now, f"检查完成，新增下载 {downloaded_now} 集，已满集自动归档至订阅历史"
 
         return 0, downloaded_now, f"检查完成，新增下载 {downloaded_now} 集"
+
+    def download_single_item(
+        self,
+        sub_id: str,
+        title: str,
+        enclosure: str,
+        link: str = "",
+        size: int = 0,
+        episode_key: str = "",
+    ) -> tuple:
+        """
+        在「过滤规则与 RSS 实时命中预览」中点击单行「下载」按钮时立即推送该条种子下载，并同步更新为「已下载」
+        返回: (code, msg, updated_sub, archived_bool)
+        """
+        sid = str(sub_id or "").strip()
+        enc = str(enclosure or "").strip()
+        raw_title = str(title or "").strip()
+        if not sid:
+            return 1, "请先保存该订阅后再下载", None, False
+        if not enc:
+            return 1, "该条目缺少种子下载链接", None, False
+
+        sub = self.get_subscription(sid)
+        if not sub:
+            return 1, "未找到该 Mikan 订阅", None, False
+
+        defaults = self.get_default_settings()
+        use_proxy = defaults.get("proxy", False) if sub.get("proxy") is None else bool(sub.get("proxy"))
+        dl_setting = sub.get("download_setting") or defaults.get("download_setting") or ""
+        save_path = sub.get("save_path") or defaults.get("save_path") or ""
+        recog = sub.get("recognization") or defaults.get("recognization") or "Y"
+        def_season = self._safe_positive_int(sub.get("season"), 1)
+
+        is_recap = self.is_recap_episode(raw_title)
+        ep_key = str(episode_key or "").strip().upper()
+        if not ep_key and not is_recap:
+            ep_key = self.extract_episode_key(raw_title, default_season=def_season)
+            if ep_key:
+                ep_key = self._apply_sub_smart_offset(sub, ep_key, title=raw_title)
+        rev = self.extract_revision_version(raw_title)
+
+        try:
+            media_info = None
+            if recog == "Y":
+                if sub.get("tmdbid") and str(sub.get("tmdbid")).isdigit():
+                    tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=str(sub.get("tmdbid")))
+                    if tmdb_info and tmdb_info.get("id"):
+                        media_info = MetaInfo(title=raw_title, mtype=MediaType.TV)
+                        media_info.set_tmdb_info(tmdb_info)
+                        if media_info.begin_season is None:
+                            media_info.begin_season = def_season
+                if not media_info:
+                    media_info = self.media.get_media_info(title=raw_title, mtype=MediaType.TV)
+                    if not media_info or not getattr(media_info, "tmdb_info", None):
+                        media_info = MetaInfo(title=raw_title, mtype=MediaType.TV)
+            else:
+                media_info = MetaInfo(title=raw_title, mtype=MediaType.TV)
+
+            if ep_key:
+                m_se = re.match(r"^S(\d+)E(\d+)", ep_key, re.I)
+                if m_se:
+                    media_info.begin_season = int(m_se.group(1))
+                    media_info.begin_episode = int(m_se.group(2))
+
+            media_info.set_torrent_info(
+                size=self._safe_nonneg_int(size, 0),
+                page_url=str(link or ""),
+                site=f"Mikan-{sub.get('subgroup_name') or sub.get('name')}",
+                enclosure=enc,
+            )
+            _, ret, ret_msg = self.downloader.download(
+                media_info=media_info,
+                download_dir=save_path,
+                download_setting=dl_setting,
+                in_from=SearchType.USERRSS,
+                proxy=use_proxy,
+            )
+        except Exception as e:
+            ExceptionUtils.exception_traceback(e)
+            ret = False
+            ret_msg = str(e)
+
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        updated_sub = None
+        with _mikan_lock:
+            subs = self.get_subscriptions()
+            for idx, s in enumerate(subs):
+                if s.get("id") == sid:
+                    dl_encs = list(s.get("downloaded_enclosures") or [])
+                    dl_eps = set(s.get("downloaded_episodes") or [])
+                    ep_vers = dict(s.get("episode_versions") or {})
+                    failed_map = dict(s.get("failed_enclosures") or {})
+                    if ret:
+                        if enc not in dl_encs:
+                            dl_encs.append(enc)
+                        failed_map.pop(enc, None)
+                        if ep_key and not is_recap:
+                            dl_eps.add(ep_key)
+                            ep_vers[ep_key] = max(int(ep_vers.get(ep_key, 0)), rev)
+                        s["download_count"] = int(s.get("download_count") or 0) + 1
+                    else:
+                        failed_map[enc] = int(failed_map.get(enc, 0)) + 1
+                    s["downloaded_enclosures"] = dl_encs[-500:]
+                    s["downloaded_episodes"] = sorted(dl_eps)
+                    s["episode_versions"] = ep_vers
+                    s["failed_enclosures"] = failed_map
+                    s["last_check"] = now_str
+                    subs[idx] = self._normalize_item(s)
+                    updated_sub = subs[idx]
+                    break
+            self._save_subscriptions(subs)
+
+        if not ret:
+            return 1, f"推送下载失败：{ret_msg}", updated_sub, False
+
+        try:
+            self.rsshelper.insert_rss_torrents(media_info)
+        except Exception:
+            pass
+        archived = self._check_and_archive_if_completed(sid)
+        if archived:
+            self.reload_scheduler()
+            return 0, f"已推送下载，且该番剧已满集自动归档至订阅历史", updated_sub, True
+        return 0, f"已推送下载：{raw_title}", updated_sub, False
 
     def _touch_last_check(self, sub_id: str, now_str: str):
         with _mikan_lock:

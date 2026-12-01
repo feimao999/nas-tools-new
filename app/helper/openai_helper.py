@@ -637,11 +637,11 @@ class OpenAiHelper:
             cleaned = f"{cleaned} TMDB"
         return cleaned
 
-    def _search_tavily(self, raw_input):
+    def _search_tavily(self, raw_input, exact_query=False):
         """
         调用 Tavily Search API 获取网页标题与摘要（带内存缓存，每次 basic 检索仅消耗 1 credit）
         """
-        query = self._build_tavily_query(raw_input)
+        query = (str(raw_input or "").strip()[:180]) if exact_query else self._build_tavily_query(raw_input)
         if not query or not self._tavily_api_key:
             return ""
         cached = self._tavily_cache.get(query)
@@ -727,6 +727,7 @@ class OpenAiHelper:
         use_web_search=False,
         use_tavily=False,
         search_query_source=None,
+        exact_search_query=False,
         **kwargs,
     ):
         """
@@ -765,7 +766,7 @@ class OpenAiHelper:
                 message if isinstance(message, str) else ""
             )
             try:
-                tavily_context = self._search_tavily(query_source)
+                tavily_context = self._search_tavily(query_source, exact_query=exact_search_query)
                 if tavily_context:
                     enriched_messages = self._inject_search_context(messages, tavily_context)
                     return self._dispatch_model(
@@ -949,3 +950,113 @@ class OpenAiHelper:
         except Exception as e:
             print(f"{str(e)}：{result}")
             return {}
+
+    def resolve_cour_episode_offset(
+        self,
+        show_title: str,
+        original_title: str,
+        sub_season: int,
+        sample_filename: str = "",
+        s1_episodes: list = None,
+    ):
+        """
+        当 TMDB 仅合并为单季（Season 1 多集）而字幕组拆为多季（如 S02E01 / Part 2）时：
+        结合模型联网 / Tavily 网页检索摘要 + TMDB Season 1 分集播出日期表，推理该季第 1 集对应 TMDB Season 1 的总第几集，
+        返回正整数偏移量 offset（即 start_episode - 1）；无法确定时返回 None（不缓存错误值）。
+        """
+        if not self.get_state() or not sub_season or int(sub_season) < 2:
+            return None
+        result = ""
+        try:
+            compact_eps = []
+            for ep in (s1_episodes or [])[:120]:
+                if isinstance(ep, dict) and ep.get("episode_number"):
+                    compact_eps.append({
+                        "ep": int(ep["episode_number"]),
+                        "air_date": str(ep.get("air_date") or ""),
+                        "name": str(ep.get("name") or "")[:40],
+                    })
+            prompt = (
+                "You map a fansub/split-cour anime season number to TMDB's merged Season 1 episode numbering.\n"
+                "TMDB lists all episodes of this series inside Season 1, while the release labels its files as Season "
+                f"{int(sub_season)} (starting from episode 01).\n"
+                "Determine which overall Episode Number in TMDB Season 1 corresponds to Episode 1 of Season/Part/Cour "
+                f"{int(sub_season)} (for example, if Cour 1 is Ep 1-13 and Cour 2 starts at Ep 14, start_episode is 14).\n"
+                "Use web search / provided web search results AND air_date gaps (~3+ months break between cours) in TMDB Season 1.\n"
+                "If uncertain or insufficient evidence, return {\"start_episode\": null}.\n"
+                "Return ONLY valid JSON: {\"start_episode\": number|null}"
+            )
+            title_pair = f"{show_title} / {original_title}".strip(" /")
+            search_q = f"{title_pair} 第{int(sub_season)}季 Part {int(sub_season)} 集数 话数 episode list"
+            user_msg = (
+                f"Series: {title_pair}\n"
+                f"Release claims Season/Part: {int(sub_season)}\n"
+                f"Sample filename: {sample_filename}\n"
+                f"TMDB Season 1 episodes: {json.dumps(compact_eps, ensure_ascii=False)}"
+            )
+            result = self.__get_model(
+                prompt=prompt,
+                message=user_msg,
+                json_mode=True,
+                use_web_search=self._web_search,
+                use_tavily=self._tavily_enable,
+                search_query_source=search_q,
+                exact_search_query=True,
+                temperature=0,
+            )
+            parsed = self._extract_json(result) or {}
+            start_ep = parsed.get("start_episode")
+            if isinstance(start_ep, (int, float)) and int(start_ep) > 1:
+                return int(start_ep) - 1
+            if isinstance(start_ep, str) and start_ep.strip().isdigit() and int(start_ep.strip()) > 1:
+                return int(start_ep.strip()) - 1
+            return None
+        except Exception as e:
+            msg = f"【AI】推理分季集数偏移失败（{str(e)}）：{result}"
+            log.warn(msg) if log else print(msg)
+            return None
+
+    def generate_folder_structure_summary(
+        self,
+        show_title: str,
+        src_root_name: str,
+        all_rel_files: list,
+        transferred_items: list,
+        skipped_peripherals: list = None,
+    ) -> str:
+        """
+        根据合集源目录文件名清单（0字节读内容）与实际已转移/跳过清单，生成中文《文件夹内容说明.txt》正文
+        """
+        if not self.get_state():
+            return ""
+        try:
+            prompt = (
+                "你是家庭媒体库整理助手。请根据提供的「原下载文件夹完整文件列表」、「已自动转入媒体库的文件」和「已跳过的周边视频」，"
+                "用清晰易读的中文纯文本（不要用 Markdown 代码块包裹）生成一份《文件夹内容说明》。\n"
+                "要求包含以下三部分：\n"
+                "一、【合集内容概览】：一眼看懂这个下载包里都有什么板块（例如正片共几集、是否有 OVA/OAD/SP 特典、是否附带 OST 原声音乐、Radio CD 广播剧、Booklet/Scans 扫图画册、NCOP/NCED/PV 花絮等）。\n"
+                "二、【已转入媒体库】：概括哪些内容已整理到当前番剧目录的哪个子文件夹（如 Season X、Specials）。\n"
+                "三、【未转移（保留在原下载目录）】：列出未转入媒体库的附属资源（如音乐 CD、广播剧、扫图、周边短片、小体积文件等）及其在原文件夹中的子目录位置，方便按需前往原目录取用。\n"
+                "保持条理清晰、简洁实用。"
+            )
+            payload_obj = {
+                "media_title": show_title,
+                "source_folder": src_root_name,
+                "total_source_files_count": len(all_rel_files or []),
+                "source_files_sample": (all_rel_files or [])[:180],
+                "transferred_to_library": (transferred_items or [])[:120],
+                "skipped_peripheral_videos": (skipped_peripherals or [])[:60],
+            }
+            res = self.__get_model(
+                prompt=prompt,
+                message=json.dumps(payload_obj, ensure_ascii=False),
+                json_mode=False,
+                use_web_search=False,
+                use_tavily=False,
+                temperature=0.2,
+            )
+            return (res or "").strip()
+        except Exception as e:
+            msg = f"【AI】生成合集目录结构说明失败：{str(e)}"
+            log.warn(msg) if log else print(msg)
+            return ""
