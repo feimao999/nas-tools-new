@@ -931,6 +931,16 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
                 self.assertEqual(ova_map[ova].get_season_string(), "S00")
                 self.assertEqual(ova_map[ova].begin_episode, 1)
 
+            # 正片与 SPs 子目录无剧名 OVA 一同批量传入时：正片走缓存（0 次 AI），SPs 内 OVA 直接继承正片番剧 83121 且归入 S00（0 次 AI）
+            anon_ova = r"D:\anime\Kaguya\SPs\OVA.mkv"
+            with patch.object(requests, "post") as mock_post_batch:
+                batch_map = self.media.get_media_info_on_files([anon_ova, ep1])
+                self.assertEqual(mock_post_batch.call_count, 0)
+                self.assertEqual(batch_map[anon_ova].tmdb_info["id"], 83121)
+                self.assertEqual(batch_map[anon_ova].begin_season, 0)
+                self.assertEqual(batch_map[ep1].tmdb_info["id"], 83121)
+                self.assertEqual(batch_map[ep1].begin_season, 3)
+
     def test_web_utils_image_version_and_fork_urls(self):
         import importlib
         import os
@@ -1895,6 +1905,121 @@ class TestMikanSubscriptionManager(unittest.TestCase):
             self.assertIn("自动归档", msg_b)
             self.assertFalse(mgr.has_cached_image(sub_b["image"]))
             self.assertEqual(os.listdir(cache_dir), [])
+
+    def test_recap_skip_batch_mark_all_and_ova_specials_routing(self):
+        import ast
+        import os
+
+        mgr, dl_instance, rss_instance, _, _, _, _ = self._load_mikan_manager()
+
+        # 1. 验证总集篇 / .5 集自动识别与跳过（同时确保《2.5次元的诱惑》等含 2.5 的正片标题绝不误判！）
+        self.assertTrue(mgr.is_recap_episode("[LoliHouse] 葬送的芙莉莲 - 06.5 [WebRip 1080p HEVC-10bit AAC]"))
+        self.assertTrue(mgr.is_recap_episode("[喵萌奶茶屋] 测试番剧 [12.5][1080p][简日双语]"))
+        self.assertTrue(mgr.is_recap_episode("【幻樱字幕组】【测试番剧】【总集篇】【1080P】"))
+        self.assertTrue(mgr.is_recap_episode("[ANi] 测试番剧 [Recap][1080P]"))
+        self.assertEqual(mgr.extract_episode_key("[LoliHouse] 葬送的芙莉莲 - 06.5 [WebRip 1080p]"), "")
+
+        self.assertFalse(mgr.is_recap_episode("[LoliHouse] 2.5次元的诱惑 - 06 [WebRip 1080p]"))
+        self.assertEqual(mgr.extract_episode_key("[LoliHouse] 2.5次元的诱惑 - 06 [WebRip 1080p]"), "S01E06")
+        self.assertFalse(mgr.is_recap_episode("[VCB-Studio] Show [01][AAC 5.1][1.5GB][1080p]"))
+
+        _, _, sub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=6001&subgroupid=201",
+            "name": "测试总集篇与批量标记",
+            "subgroup_name": "LoliHouse",
+            "enabled": False,
+        })
+
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[LoliHouse] 测试番 - 01 [简繁日内封][1080p]", "enclosure": "https://mikan/r_01_soft.torrent", "size": 500},
+            {"title": "[LoliHouse] 测试番 - 01 [简日内嵌][1080p]", "enclosure": "https://mikan/r_01_hard.torrent", "size": 450},
+            {"title": "[LoliHouse] 测试番 - 01.5 [简繁日内封][1080p]", "enclosure": "https://mikan/r_015.torrent", "size": 480},
+            {"title": "[LoliHouse] 测试番 [总集篇][1080p]", "enclosure": "https://mikan/r_recap.torrent", "size": 480},
+            {"title": "[LoliHouse] 测试番 - 02 [简繁日内封][1080p]", "enclosure": "https://mikan/r_02_soft.torrent", "size": 500},
+            {"title": "[LoliHouse] 测试番 - 02 [简日内嵌][1080p]", "enclosure": "https://mikan/r_02_hard.torrent", "size": 450},
+        ]
+
+        # 2. 有过滤规则时点击「全部标为已下」：匹配项变为 exact_downloaded，同集其余版本变为 episode_skipped，总集篇保持 is_recap
+        c_bm, _, _ = mgr.mark_item_state(
+            sub["id"],
+            "batch_mark_downloaded",
+            related_enclosures=["https://mikan/r_01_soft.torrent", "https://mikan/r_02_soft.torrent"],
+            episode_keys=["S01E01", "S01E02"],
+        )
+        self.assertEqual(c_bm, 0)
+        p_filtered = {x["enclosure"]: x for x in mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))}
+        self.assertTrue(p_filtered["https://mikan/r_01_soft.torrent"]["exact_downloaded"])
+        self.assertTrue(p_filtered["https://mikan/r_01_hard.torrent"]["episode_skipped"])
+        self.assertFalse(p_filtered["https://mikan/r_01_hard.torrent"]["exact_downloaded"])
+        self.assertTrue(p_filtered["https://mikan/r_015.torrent"]["is_recap"])
+        self.assertTrue(p_filtered["https://mikan/r_recap.torrent"]["is_recap"])
+
+        # 点击「全部取消已下」后全部恢复未下载
+        c_bu, _, _ = mgr.mark_item_state(
+            sub["id"],
+            "batch_unmark_downloaded",
+            related_enclosures=list(p_filtered.keys()),
+            episode_keys=["S01E01", "S01E02"],
+        )
+        self.assertEqual(c_bu, 0)
+        p_cleared = {x["enclosure"]: x for x in mgr.fetch_rss_items(mgr.get_subscription(sub["id"]))}
+        self.assertFalse(p_cleared["https://mikan/r_01_soft.torrent"]["already_downloaded"])
+        self.assertFalse(p_cleared["https://mikan/r_02_soft.torrent"]["already_downloaded"])
+
+        # 执行自动检查下载（设只下简繁日内封）：01.5 与总集篇被自动跳过，仅下载 01 与 02 共 2 集！
+        mgr.update_subscription({"id": sub["id"], "quick_includes": ["chs_cht_jpn", "soft_sub"], "enabled": True})
+        _, dl_cnt, _ = mgr.check_one(sub["id"])
+        self.assertEqual(dl_cnt, 2)
+        self.assertEqual(mgr.get_subscription(sub["id"])["downloaded_episodes"], ["S01E01", "S01E02"])
+        self.assertEqual(mgr.get_subscription(sub["id"])["downloaded_ep_count"], 2)
+
+        # 3. 验证 FileTransfer 的纯周边视频跳过与 OVA/特典直入 Specials 判定规则
+        ft_path = Path(__file__).resolve().parents[1] / "app" / "filetransfer.py"
+        ft_src = ft_path.read_text(encoding="utf-8")
+        ft_tree = ast.parse(ft_src)
+        ns = {
+            "os": os,
+            "re": __import__("re"),
+            "MediaType": types.SimpleNamespace(MOVIE="电影", TV="电视剧", ANIME="动漫"),
+        }
+        wanted_assigns = {
+            "_PERIPHERAL_EXTRA_NAME_RE",
+            "_PERIPHERAL_EXTRA_DIR_RE",
+            "_OVA_SPECIAL_NAME_RE",
+            "_OVA_SPECIAL_DIR_RE",
+        }
+        wanted_funcs = {"is_peripheral_extra_video", "is_ova_or_special_video"}
+        for node in ft_tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") in wanted_assigns for t in node.targets):
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ns)
+            elif isinstance(node, ast.FunctionDef) and node.name in wanted_funcs:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "filetransfer.py", "exec"), ns)
+
+        is_periph = ns["is_peripheral_extra_video"]
+        is_ova = ns["is_ova_or_special_video"]
+
+        # 纯周边（NCOP/NCED/PV/CM/Menu）应跳过
+        self.assertTrue(is_periph("/dl/Show/[VCB-Studio] Show [NCOP1][1080p].mkv"))
+        self.assertTrue(is_periph("/dl/Show/[VCB-Studio] Show [NCED02v2][1080p].mkv"))
+        self.assertTrue(is_periph("/dl/Show/SPs/[VCB-Studio] Show [PV01][1080p].mkv"))
+        self.assertTrue(is_periph("/dl/Show/SPs/[VCB-Studio] Show [CM][1080p].mkv"))
+        self.assertTrue(is_periph("/dl/Show/SPs/[VCB-Studio] Show [Menu][1080p].mkv"))
+        self.assertTrue(is_periph("/dl/Show/Menu/01.mkv"))
+        self.assertFalse(is_periph("/dl/Movies/The.Menu.2022.1080p.BluRay.mkv"))
+        self.assertFalse(is_periph("/dl/Show/[LoliHouse] Show - 01 [1080p].mkv"))
+        self.assertFalse(is_periph("/dl/Show/SPs/[VCB-Studio] Show [OVA][1080p].mkv"))
+
+        # OVA / OAD / SP / 特典 应识别进入 Specials，而周边和正常正片/电影不进入
+        self.assertTrue(is_ova("/dl/Show/[VCB-Studio] Show [OVA][1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/[LoliHouse] Show - OVA2 [1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/[Sub] Show [OAD1][1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/[Sub] Show [SP01][1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/[Sub] Show [映像特典][1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/SPs/[VCB-Studio] Show [Mini Anime 01][1080p].mkv"))
+        self.assertTrue(is_ova("/dl/Show/[Sub] Show S00E02 [1080p].mkv"))
+        self.assertFalse(is_ova("/dl/Show/SPs/[VCB-Studio] Show [NCOP1][1080p].mkv"))
+        self.assertFalse(is_ova("/dl/Show/[LoliHouse] Show - 01 [1080p].mkv"))
+        self.assertFalse(is_ova("/dl/Movies/Spider-Man.2002.1080p.BluRay.mkv"))
 
 
 if __name__ == "__main__":

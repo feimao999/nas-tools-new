@@ -139,12 +139,24 @@ class MetaAnime(MetaBase):
                         self.begin_episode = None
                         self.end_episode = None
                     self.type = MediaType.TV
-                # 类型
-                if not self.type:
-                    anime_type = anitopy_info.get('anime_type')
-                    if isinstance(anime_type, list):
-                        anime_type = anime_type[0]
-                    if anime_type and anime_type.upper() == "TV":
+                # 类型（OVA / OAD / SP / 特典 归为 TV 剧集并标记为 S00 特典季，避免误判成电影去搜 Movie 库）
+                anime_type = anitopy_info.get('anime_type')
+                if isinstance(anime_type, list):
+                    anime_type = anime_type[0]
+                anime_type_up = anime_type.upper() if isinstance(anime_type, str) else ""
+                is_special_tag = anime_type_up in ("OVA", "OAD", "OAV", "SP", "SPECIAL", "SPECIALS") or bool(
+                    re.search(
+                        r'(?:^|[\s._\-\[\(【（])(OVA\d*|OAD\d*|OAV\d*|SP\d+|SPECIALS?\s*\d*|特典\d*|映像特典|番外)(?:$|[\s._\-\]\)】）])',
+                        original_title,
+                        re.IGNORECASE,
+                    )
+                )
+                if is_special_tag:
+                    self.type = MediaType.TV
+                    if self.begin_season is None:
+                        self.begin_season = 0
+                elif not self.type:
+                    if anime_type_up in ("TV", "ONA", "WEB"):
                         self.type = MediaType.TV
                     else:
                         self.type = MediaType.MOVIE

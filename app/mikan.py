@@ -69,6 +69,17 @@ class MikanManager:
         re.I,
     )
 
+    _RECAP_RE = re.compile(
+        r"(?:"
+        r"[\[【]\s*\d{1,3}\.5(?:\s*(?:v\d+|END|FIN))?\s*[\]】]"
+        r"|\s-\s*\d{1,3}\.5(?=\s|[\[【(._v]|$)"
+        r"|\b(?:S\d{1,2}E|EP)\d{1,3}\.5\b"
+        r"|第\s*\d{1,3}\.5\s*[话話集]"
+        r"|总集篇|總集篇|総集編|回顾篇|回顧篇|\bRecap\b"
+        r")",
+        re.I,
+    )
+
     DEFAULT_SETTINGS = {
         "default_enable_download": False,
         "global_interval_enable": True,
@@ -1262,21 +1273,32 @@ class MikanManager:
         enclosure: str = "",
         episode_key: str = "",
         related_enclosures: list = None,
+        episode_keys: list = None,
     ) -> tuple:
         """
-        在「过滤规则与 RSS 实时命中预览」中手动将单条/单集切换为「已下载」、撤回「已下载」或重置「下载失败」重试计数
+        在「过滤规则与 RSS 实时命中预览」中手动将单条/批量切换为「已下载」、撤回「已下载」或重置「下载失败」重试计数
         """
         sid = str(sub_id or "").strip()
         act = str(action or "").strip()
         enc = str(enclosure or "").strip()
         ep_k = str(episode_key or "").strip().upper()
-        rel_encs = {str(x).strip() for x in (related_enclosures or []) if str(x).strip()}
-        if enc:
-            rel_encs.add(enc)
+        rel_encs = [str(x).strip() for x in (related_enclosures or []) if str(x).strip()]
+        if enc and enc not in rel_encs:
+            rel_encs.insert(0, enc)
+        rel_enc_set = set(rel_encs)
+        ep_k_set = {str(x).strip().upper() for x in (episode_keys or []) if str(x).strip()}
+        if ep_k:
+            ep_k_set.add(ep_k)
 
         if not sid:
             return 1, "订阅尚未保存", None
-        if act not in ("mark_downloaded", "unmark_downloaded", "reset_failed"):
+        if act not in (
+            "mark_downloaded",
+            "unmark_downloaded",
+            "batch_mark_downloaded",
+            "batch_unmark_downloaded",
+            "reset_failed",
+        ):
             return 1, f"不支持的操作：{act}", None
 
         with _mikan_lock:
@@ -1304,22 +1326,35 @@ class MikanManager:
                     for e_url in rel_encs:
                         if e_url not in dl_encs:
                             dl_encs.append(e_url)
-                for e_url in rel_encs:
+                for e_url in rel_enc_set:
                     failed_map.pop(e_url, None)
                 if ep_k:
                     dl_eps.add(ep_k)
                     # 手动标记为「已下载」时设为高版本号 99，确保后续就算出同集 v2/v3 也保持跳过不下载
                     ep_vers[ep_k] = 99
                 msg = f"已将 {ep_k or '该条目'} 标记为「已下载」"
-            elif act == "unmark_downloaded":
-                if rel_encs:
-                    dl_encs = [x for x in dl_encs if x not in rel_encs]
-                if ep_k:
-                    dl_eps.discard(ep_k)
-                    ep_vers.pop(ep_k, None)
-                msg = f"已取消 {ep_k or '该条目'} 的已下载标记"
-            else:  # reset_failed
+            elif act == "batch_mark_downloaded":
                 for e_url in rel_encs:
+                    if e_url not in dl_encs:
+                        dl_encs.append(e_url)
+                    failed_map.pop(e_url, None)
+                for ek in ep_k_set:
+                    dl_eps.add(ek)
+                    ep_vers[ek] = 99
+                msg = "已批量标记为「已下载」"
+            elif act in ("unmark_downloaded", "batch_unmark_downloaded"):
+                if rel_enc_set:
+                    dl_encs = [x for x in dl_encs if x not in rel_enc_set]
+                elif act == "batch_unmark_downloaded" and not ep_k_set:
+                    dl_encs = []
+                    dl_eps.clear()
+                    ep_vers.clear()
+                for ek in ep_k_set:
+                    dl_eps.discard(ek)
+                    ep_vers.pop(ek, None)
+                msg = "已全部取消「已下载」标记" if act == "batch_unmark_downloaded" else f"已取消 {ep_k or '该条目'} 的已下载标记"
+            else:  # reset_failed
+                for e_url in rel_enc_set:
                     failed_map.pop(e_url, None)
                 msg = "已重置下载失败计数，下次检查将重新尝试下载"
 
@@ -1408,11 +1443,20 @@ class MikanManager:
     # -------------------- 过滤匹配与同集去重逻辑 --------------------
 
     @classmethod
+    def is_recap_episode(cls, title: str) -> bool:
+        """
+        判断种子标题是否为总集篇 / .5 半集（如 06.5、12.5、总集篇、総集編、Recap），自动跳过不下载且不计入正片集数
+        """
+        if not title:
+            return False
+        return bool(cls._RECAP_RE.search(title))
+
+    @classmethod
     def extract_episode_key(cls, title: str, default_season: int = 1) -> str:
         """
         从种子标题中提取统一的季集唯一键（如 S01E09），用于保证同一张订阅卡绝不重复下载同一集
         """
-        if not title:
+        if not title or cls.is_recap_episode(title):
             return ""
         def_sea = cls._safe_positive_int(default_season, 1)
         try:
@@ -1535,7 +1579,8 @@ class MikanManager:
             enclosure = (art.get("enclosure") or "").strip()
             if not title:
                 continue
-            ep_key = self.extract_episode_key(title, default_season=def_season)
+            is_recap = self.is_recap_episode(title)
+            ep_key = "" if is_recap else self.extract_episode_key(title, default_season=def_season)
             rev = self.extract_revision_version(title)
             recorded_ver = 0
             if ep_key:
@@ -1546,7 +1591,7 @@ class MikanManager:
             ep_skipped = bool(not exact_dl and ep_key and recorded_ver >= rev)
             already_dl = bool(exact_dl or ep_skipped)
             fail_cnt = int(failed_enclosures.get(enclosure, 0)) if enclosure else 0
-            dl_failed = bool(not already_dl and fail_cnt >= MAX_DOWNLOAD_RETRIES)
+            dl_failed = bool(not already_dl and not is_recap and fail_cnt >= MAX_DOWNLOAD_RETRIES)
             items.append({
                 "title": title,
                 "enclosure": enclosure,
@@ -1556,6 +1601,7 @@ class MikanManager:
                 "episode_key": ep_key,
                 "revision": rev,
                 "recorded_version": recorded_ver,
+                "is_recap": is_recap,
                 "exact_downloaded": exact_dl,
                 "episode_skipped": ep_skipped,
                 "already_downloaded": already_dl,
@@ -1693,6 +1739,8 @@ class MikanManager:
             ep_key = item["episode_key"]
             rev = int(item.get("revision") or 1)
             if not enclosure:
+                continue
+            if item.get("is_recap") or self.is_recap_episode(title):
                 continue
             recorded_ver = int(ep_versions.get(ep_key, 0)) if ep_key else 0
             if item.get("already_downloaded") or enclosure in dl_enclosures or (ep_key and recorded_ver >= rev):

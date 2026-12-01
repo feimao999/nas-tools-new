@@ -53,6 +53,69 @@ def extract_media_revision_tag(file_name: str) -> str:
     return f"v{max_ver}" if max_ver >= 2 else ""
 
 
+_PERIPHERAL_EXTRA_NAME_RE = re.compile(
+    r"(?:"
+    r"(?:^|[\s._\-\[\(【（])(?:NCOP|NCED|Creditless[\s._\-]*(?:OP|ED))\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])"
+    r"|[\[【(]\s*(?:PV|CM|Spot|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer|Teaser)\s*\d*(?:v\d+)?\s*[\]】)]"
+    r"|\s-\s*(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Web[\s._\-]*Preview|Trailer)\s*\d*(?:v\d+)?(?=\s|[\[【(._]|$)"
+    r"|^(?:NCOP|NCED|PV|CM|Menu|BD[\s._\-]*Menu|Preview|Trailer)\s*\d*(?:v\d+)?$"
+    r")",
+    re.I,
+)
+
+_PERIPHERAL_EXTRA_DIR_RE = re.compile(
+    r"^(?:NCOPs?|NCEDs?|Menus?|BD[\s._\-]*Menus?|PVs?|CMs?|Trailers?|Previews?)$",
+    re.I,
+)
+
+_OVA_SPECIAL_NAME_RE = re.compile(
+    r"(?:"
+    r"(?:^|[\s._\-\[\(【（])(?:OVA|OAD|OAV)\s*\d*(?:v\d+)?(?:$|[\s._\-\]\)】）])"
+    r"|(?:^|[\s._\-\[\(【（])(?:SP|Special|Specials)\s*\d+(?:v\d+)?(?:$|[\s._\-\]\)】）])"
+    r"|[\[【(]\s*(?:SP|Special|Specials|特典|映像特典|特典映像|番外|番外篇|小剧场|ミニアニメ)\s*\d*(?:v\d+)?\s*[\]】)]"
+    r"|\s-\s*(?:OVA|OAD|OAV|SP|Special|特典|番外)\s*\d*(?:v\d+)?(?=\s|[\[【(._]|$)"
+    r"|\bS0+E\d{1,3}\b"
+    r"|(?:^|[\s._\-\[\(【（])(?:特典映像|映像特典|番外篇?)(?:$|[\s._\-\]\)】）\d])"
+    r")",
+    re.I,
+)
+
+_OVA_SPECIAL_DIR_RE = re.compile(
+    r"^(?:SPs?|Specials?|OVAs?|OADs?|OAVs?|特典|映像特典|Season[\s._\-]*0+|S0+)$",
+    re.I,
+)
+
+
+def is_peripheral_extra_video(file_item: str) -> bool:
+    """
+    判断是否为无字片头片尾 / 预告 / 广告 / 菜单等纯周边视频（NCOP/NCED/PV/CM/Menu/Preview），转移时直接跳过
+    """
+    if not file_item:
+        return False
+    bname = os.path.basename(file_item)
+    stem, _ = os.path.splitext(bname)
+    pname = os.path.basename(os.path.dirname(file_item))
+    if pname and _PERIPHERAL_EXTRA_DIR_RE.match(pname):
+        return True
+    return bool(_PERIPHERAL_EXTRA_NAME_RE.search(stem))
+
+
+def is_ova_or_special_video(file_item: str, media=None) -> bool:
+    """
+    判断是否为 OVA / OAD / SP / 特典 / 番外 / S00 视频（非纯周边），直接原文件名归入番剧 Specials 文件夹
+    """
+    if not file_item or is_peripheral_extra_video(file_item):
+        return False
+    if media is not None and getattr(media, "type", None) != MediaType.MOVIE and getattr(media, "begin_season", None) == 0:
+        return True
+    bname = os.path.basename(file_item)
+    stem, _ = os.path.splitext(bname)
+    pname = os.path.basename(os.path.dirname(file_item))
+    if pname and _OVA_SPECIAL_DIR_RE.match(pname):
+        return True
+    return bool(_OVA_SPECIAL_NAME_RE.search(stem))
+
+
 @singleton
 class FileTransfer:
     @staticmethod
@@ -663,6 +726,20 @@ class FileTransfer:
                 log.info("【Rmt】所有文件均已成功转移过，没有需要处理的文件！如需重新处理，请清理缓存（服务->清理转移缓存）")
                 return __finish_transfer(True, "没有新文件需要处理")
 
+        # 过滤掉纯周边视频（NCOP / NCED / PV / CM / Menu / Preview），既不转移进媒体库也不落入未识别目录
+        if not udf_flag and not bluray_disk_dir:
+            filtered_files = []
+            for f_item in file_list:
+                if not os.path.isdir(f_item) and is_peripheral_extra_video(f_item):
+                    log.info("【Rmt】跳过周边视频（NCOP/NCED/PV/CM/Menu）：%s" % os.path.basename(f_item))
+                    if in_from == SyncType.MON:
+                        self.dbhelper.insert_transfer_blacklist(f_item)
+                    continue
+                filtered_files.append(f_item)
+            file_list = filtered_files
+            if not file_list:
+                return __finish_transfer(True, "已跳过周边预告/片头片尾视频")
+
         # API搜索出媒体信息，传入一个文件列表，得出每一个文件的名称，这里是当前目录下所有的文件了
         Medias = self.media.get_media_info_on_files(file_list, tmdb_info, media_type, season, episode[0])
         if not Medias:
@@ -753,6 +830,51 @@ class FileTransfer:
                     continue
                 if dist_path and not os.path.exists(dist_path) and rmt_mode not in ModuleConf.REMOTE_RMT_MODES:
                     return __finish_transfer(False, "目录不存在：%s" % dist_path)
+
+                # OVA / OAD / SP / 特典 / 番外 / S00 视频：直接按原文件名归入该番剧根目录下的 Specials 文件夹（不强猜集号，也不丢进未识别目录）
+                if not udf_flag and not bluray_disk_dir and media.type != MediaType.MOVIE and is_ova_or_special_video(file_item, media):
+                    dir_name, _, _ = self.get_tv_dest_path(media)
+                    if (media.type == MediaType.TV and self._tv_category_flag) or (
+                            media.type == MediaType.ANIME and self._anime_category_flag):
+                        media_root_dir = os.path.join(dist_path, media.category, dir_name)
+                    else:
+                        media_root_dir = os.path.join(dist_path, dir_name)
+                    specials_dir = os.path.join(media_root_dir, "Specials")
+                    if rmt_mode not in ModuleConf.REMOTE_RMT_MODES and not os.path.exists(specials_dir):
+                        os.makedirs(specials_dir, exist_ok=True)
+                    special_dest_file = os.path.join(specials_dir, file_name)
+                    if os.path.exists(special_dest_file):
+                        log.warn("【Rmt】Specials 特典文件已存在：%s" % special_dest_file)
+                        if in_from == SyncType.MON:
+                            self.dbhelper.insert_transfer_blacklist(file_item)
+                        continue
+                    ret_sp = self.__transfer_file(file_item=file_item,
+                                                  new_file=special_dest_file,
+                                                  rmt_mode=rmt_mode,
+                                                  over_flag=False)
+                    if ret_sp != 0:
+                        success_flag = False
+                        error_message = "Specials 特典文件转移失败，错误码 %s" % ret_sp
+                        self.progress.update(ptype=ProgressKey.FileTransfer, text=error_message)
+                        failed_count += 1
+                        alert_count += 1
+                        if error_message not in alert_messages:
+                            alert_messages.append(error_message)
+                        continue
+                    media.set_season(0)
+                    self.dbhelper.insert_transfer_history(
+                        in_from=in_from,
+                        rmt_mode=rmt_mode,
+                        in_path=reg_path,
+                        out_path=special_dest_file,
+                        dest=dist_path,
+                        media_info=media)
+                    if isinstance(episode[1], bool) and episode[1]:
+                        self.update_transfer_unknown_state(file_item)
+                    self.progress.update(ptype=ProgressKey.FileTransfer,
+                                         value=round(total_count / len(Medias) * 100),
+                                         text="%s 已转入 Specials" % file_name)
+                    continue
 
                 # 判断文件是否已存在，返回：目录存在标志、目录名、文件存在标志、文件名
                 dir_exist_flag, ret_dir_path, file_exist_flag, ret_file_path = self.__is_media_exists(dist_path, media)

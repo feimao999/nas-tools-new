@@ -5499,12 +5499,14 @@ class WebAction:
         enclosure = str(payload.get("enclosure") or "").strip()
         episode_key = str(payload.get("episode_key") or "").strip()
         related_enclosures = payload.get("related_enclosures") or []
+        episode_keys = payload.get("episode_keys") or []
         code, msg, item = MikanManager().mark_item_state(
             sub_id=sub_id,
             action=action,
             enclosure=enclosure,
             episode_key=episode_key,
             related_enclosures=related_enclosures,
+            episode_keys=episode_keys,
         )
         return {"code": code, "msg": msg, "item": item}
 

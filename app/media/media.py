@@ -469,7 +469,7 @@ class Media:
         """
         return bool(
             re.search(
-                r'(?:^|[\s._\-\[\(【（])(OVA\d*|OAD\d*|SP\d*|SPECIALS?|特典|番外)(?:$|[\s._\-\]\)】）])',
+                r'(?:^|[\s._\-\[\(【（])(OVA\d*|OAD\d*|OAV\d*|SP\d*|SPECIALS?\s*\d*|特典\d*|映像特典|番外|小剧场|ミニアニメ|S0+E\d+)(?:$|[\s._\-\]\)】）])',
                 name or '',
                 re.IGNORECASE,
             )
@@ -1143,8 +1143,23 @@ class Media:
         # 不是list的转为list
         if not isinstance(file_list, list):
             file_list = [file_list]
+        # 多文件批量目录处理时：先处理普通正片再处理 OVA/SP 特典，使同目录特典可直接复用正片已识别出的番剧 TMDB 信息
+        batch_tv_tmdb_info = tmdb_info if (tmdb_info and tmdb_info.get("media_type") != MediaType.MOVIE) else None
+        special_dir_re = re.compile(r"^(?:SPs?|Specials?|OVAs?|OADs?|OAVs?|特典|映像特典|Season[\s._\-]*0+|S0+)$", re.I)
+
+        def _is_special_path(fp):
+            bname = os.path.basename(fp)
+            pname = os.path.basename(os.path.dirname(fp))
+            return self._is_special_name(bname) or bool(special_dir_re.match(pname or ""))
+
+        ordered_files = (
+            sorted(file_list, key=lambda fp: 1 if _is_special_path(fp) else 0)
+            if len(file_list) > 1
+            else list(file_list)
+        )
+        temp_media_infos = {}
         # 遍历每个文件，看得出来的名称是不是不一样，不一样的先搜索媒体信息
-        for file_path in file_list:
+        for file_path in ordered_files:
             try:
                 if not os.path.exists(file_path):
                     log.warn("【Meta】%s 不存在" % file_path)
@@ -1186,6 +1201,14 @@ class Media:
                             meta_info.begin_season = NumberUtils.max_ele(parent_info.begin_season,
                                                                          meta_info.begin_season)
                     ai_enable, ai_priority = self._get_ai_flags()
+                    is_special_item = _is_special_path(file_path)
+                    # 多文件目录下若正片已成功识别出番剧 TMDB 信息，同目录的 OVA/特典 直接继承该番剧信息，免重复请求且避免进未识别
+                    if is_special_item and batch_tv_tmdb_info:
+                        meta_info.type = MediaType.TV
+                        meta_info.set_season(0)
+                        meta_info.set_tmdb_info(batch_tv_tmdb_info)
+                        temp_media_infos[file_path] = meta_info
+                        continue
                     if (not meta_info.get_name() or not meta_info.type) and not ai_enable:
                         log.warn("【Rmt】%s 未识别出有效信息！" % meta_info.org_string)
                         continue
@@ -1306,12 +1329,20 @@ class Media:
                                 # 缓存为未识别
                                 file_media_info = None
                     # 赋值TMDB信息
+                    if not file_media_info and is_special_item and batch_tv_tmdb_info:
+                        file_media_info = batch_tv_tmdb_info
+                        meta_info.type = MediaType.TV
+                        meta_info.set_season(0)
                     meta_info.set_tmdb_info(file_media_info)
+                    if file_media_info and meta_info.type != MediaType.MOVIE and not is_special_item:
+                        batch_tv_tmdb_info = file_media_info
                 # 自带TMDB信息
                 else:
                     meta_info = MetaInfo(title=file_name, mtype=media_type, filePath=file_path)
                     meta_info.set_tmdb_info(tmdb_info)
-                    if season and meta_info.type != MediaType.MOVIE:
+                    if _is_special_path(file_path) and meta_info.type != MediaType.MOVIE:
+                        meta_info.set_season(0)
+                    elif season and meta_info.type != MediaType.MOVIE:
                         meta_info.begin_season = int(season)
                     if episode_format:
                         begin_ep, end_ep, part = episode_format.split_episode(file_name)
@@ -1323,11 +1354,14 @@ class Media:
                     # 加入缓存
                     self.save_rename_cache(file_name, tmdb_info)
                 # 按文件路程存储
-                return_media_infos[file_path] = meta_info
+                temp_media_infos[file_path] = meta_info
             except Exception as err:
                 print(str(err))
                 log.error("【Rmt】发生错误：%s - %s" % (str(err), traceback.format_exc()))
-        # 循环结束
+        # 按传入顺序返回
+        for orig_fp in file_list:
+            if orig_fp in temp_media_infos:
+                return_media_infos[orig_fp] = temp_media_infos[orig_fp]
         return return_media_infos
 
     def __dict_tmdbpersons(self, infos, chinese=True):
