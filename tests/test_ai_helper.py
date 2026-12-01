@@ -2375,6 +2375,171 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertFalse(t_data["episodes"][0]["downloaded"])
         self.assertTrue(t_data["episodes"][1]["downloaded"])
 
+    def test_v422_asobj_compat_and_single_season_continuous_vs_reset_folders(self):
+        import importlib.util
+        import types
+
+        exc_mod = types.ModuleType("app.media.tmdbv3api.exceptions")
+        exc_mod.TMDbException = Exception
+        with patch.dict(sys.modules, {"app.media.tmdbv3api.exceptions": exc_mod}):
+            spec = importlib.util.spec_from_file_location(
+                "_real_as_obj",
+                Path(__file__).resolve().parent.parent / "app" / "media" / "tmdbv3api" / "as_obj.py",
+            )
+            as_obj_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(as_obj_mod)
+            AsObj = as_obj_mod.AsObj
+
+        media_cls, mtype_cls = _load_media_class()
+        m = media_cls()
+        m._tmdb_detail_cache.clear()
+        m._season_ep_cache.clear()
+        m._cour_offset_cache.clear()
+        m._default_language = "zh"
+        m.meta = MagicMock()
+        m.meta.get_meta_data_by_key.return_value = {}
+        m.tmdb = MagicMock()
+        m.tmdb.language = "zh"
+        m.tv = MagicMock()
+
+        # 构造真实的 tmdbv3api AsObj（isinstance(obj, dict) 为 False！）模拟 TMDB #216467（仅单季 24 集）
+        asobj_tv_216467 = AsObj(
+            id=216467,
+            name="单季24集测试番",
+            original_name="Test 24Ep Anime",
+            original_language="ja",
+            seasons=[
+                {"season_number": 0, "name": "特别篇", "episode_count": 1, "air_date": "2024-01-01"},
+                {"season_number": 1, "name": "第 1 季", "episode_count": 24, "air_date": "2024-01-07"},
+            ],
+        )
+        asobj_s1_detail = AsObj(
+            id=3001,
+            season_number=1,
+            episodes=[
+                {"episode_number": ep_i, "name": f"第{ep_i}话", "air_date": f"2024-01-{(ep_i % 28) + 1:02d}", "overview": f"简介{ep_i}"}
+                for ep_i in range(1, 25)
+            ],
+        )
+        self.assertFalse(isinstance(asobj_tv_216467, dict))
+        self.assertFalse(isinstance(asobj_s1_detail, dict))
+
+        m.tv.details.return_value = asobj_tv_216467
+        m.tv.season_details.return_value = asobj_s1_detail
+
+        # 1. 验证 AsObj 在 Media._tmdb_detail_cache 中正常命中缓存（连续调用只查 1 次网络）
+        for _ in range(5):
+            info_res = m.get_tmdb_info(mtype=mtype_cls.TV, tmdbid=216467)
+            self.assertEqual(info_res.get("id"), 216467)
+        self.assertEqual(m.tv.details.call_count, 1)
+
+        for _ in range(3):
+            s_res = m.get_tmdb_tv_season_detail(tmdbid=216467, season=1)
+            self.assertEqual(len(s_res.get("episodes")), 24)
+        self.assertEqual(m.tv.season_details.call_count, 1)
+
+        # 2. 验证 Mikan 分集表接口在真实 AsObj 返回下不再报「未能从 TMDB 查询到编号 216467 的剧集信息」
+        mgr, _, rss_instance, media_instance, _, _, _ = self._load_mikan_manager()
+        media_instance.get_tmdb_info.return_value = asobj_tv_216467
+        media_instance.get_tmdb_tv_season_detail = MagicMock(return_value=asobj_s1_detail)
+        ep_code, ep_msg, ep_data = mgr.get_tmdb_episode_table(tmdbid="216467", season=1)
+        self.assertEqual(ep_code, 0, ep_msg)
+        self.assertEqual(ep_data["show_name"], "单季24集测试番")
+        self.assertEqual([s["season_number"] for s in ep_data["seasons"]], [1, 0])
+        self.assertEqual(len(ep_data["episodes"]), 24)
+        self.assertEqual(ep_data["episodes"][0]["ep_code"], "S01E01")
+        self.assertEqual(ep_data["episodes"][23]["ep_code"], "S01E24")
+
+        # 3. 验证用户反馈核心场景：TMDB 单季 24 集（AsObj），字幕组分两个文件夹：
+        #    - 情况 B-连号：(S1: 01~12) + (S2: 13~24) 一起转移 -> S2 必须归并为 S01E13~S01E24（绝不能变 S02E13 或加倍成 S01E25）
+        for ep_n in (13, 18, 24):
+            mapped = m.map_episode_with_tmdb_seasons(
+                tmdb_info=asobj_tv_216467,
+                cur_season=2,
+                begin_ep=ep_n,
+                local_season_counts={1: 12, 2: 12},
+                local_season_max_ep={1: 12, 2: 24},
+                min_ep_in_season=13,
+                max_ep_in_season=24,
+            )
+            self.assertEqual(mapped, (1, ep_n, None))
+
+        #    - 情况 B-重置：(S1: 01~12) + (S2: 01~12) 一起转移 -> S2 自动加 +12 归并为 S01E13~S01E24
+        for ep_n in (1, 6, 12):
+            mapped_reset = m.map_episode_with_tmdb_seasons(
+                tmdb_info=asobj_tv_216467,
+                cur_season=2,
+                begin_ep=ep_n,
+                local_season_counts={1: 12, 2: 12},
+                local_season_max_ep={1: 12, 2: 12},
+                min_ep_in_season=1,
+                max_ep_in_season=12,
+            )
+            self.assertEqual(mapped_reset, (1, ep_n + 12, None))
+
+        #    - 单独转移 (S2: 13~24) 文件夹（无 S1 同批，离线无断档与有偏移缓存两种情况均应归并为 S01E13~S01E24）
+        Config.laboratory_cfg = {"chatgpt_enable": False}
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(
+                tmdb_info=asobj_tv_216467,
+                cur_season=2,
+                begin_ep=13,
+                min_ep_in_season=13,
+                max_ep_in_season=24,
+            ),
+            (1, 13, None),
+        )
+        m._cour_offset_cache[("216467", 2)] = (9999999999, 12)
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(
+                tmdb_info=asobj_tv_216467,
+                cur_season=2,
+                begin_ep=13,
+                min_ep_in_season=13,
+                max_ep_in_season=24,
+            ),
+            (1, 13, None),
+        )
+        # 单独转移重置集号的 S2 (01~12) 时仍正常 +12 变 S01E13
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(
+                tmdb_info=asobj_tv_216467,
+                cur_season=2,
+                begin_ep=1,
+                min_ep_in_season=1,
+                max_ep_in_season=12,
+            ),
+            (1, 13, None),
+        )
+        # 边界保护：若某番 S1=12 集 + S2 重置编号共 13 集（TMDB S01 共 25 集），单集下载最终话 S02E13 仍正确 +12 变 S01E25
+        asobj_tv_25ep = AsObj(id=216999, name="25集番", seasons=[{"season_number": 1, "episode_count": 25}])
+        m._cour_offset_cache[("216999", 2)] = (9999999999, 12)
+        self.assertEqual(
+            m.map_episode_with_tmdb_seasons(tmdb_info=asobj_tv_25ep, cur_season=2, begin_ep=13),
+            (1, 25, None),
+        )
+
+        # 4. 验证 Mikan 订阅在 delta=0 且季号从 S02 归并为 S01 时也能正确缓存复用
+        Config.openai_cfg = {"smart_episode_offset": True}
+        _, _, sub_216 = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=9216&subgroupid=101",
+            "name": "单季24集测试番",
+            "tmdbid": "216467",
+            "season": 2,
+            "enabled": False,
+        })
+        mgr.update_subscription({"id": sub_216["id"], "season": 2})
+        media_instance.map_episode_with_tmdb_seasons.side_effect = lambda tmdb_info, cur_season, begin_ep, **kw: (1, begin_ep, None)
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[Sub] 单季24集测试番 S2 - 13 [1080p]", "enclosure": "https://mikan/216_13.torrent", "size": 500},
+            {"title": "[Sub] 单季24集测试番 S2 - 14 [1080p]", "enclosure": "https://mikan/216_14.torrent", "size": 500},
+        ]
+        rss_items = mgr.fetch_rss_items(mgr.get_subscription(sub_216["id"]))
+        self.assertEqual(rss_items[0]["episode_key"], "S01E13")
+        self.assertEqual(rss_items[1]["episode_key"], "S01E14")
+        self.assertEqual(media_instance.map_episode_with_tmdb_seasons.call_count, 1)
+        Config.openai_cfg = {}
+
 
 if __name__ == "__main__":
     unittest.main()

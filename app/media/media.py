@@ -471,6 +471,21 @@ class Media:
         return ai_enable, ai_priority
 
     @staticmethod
+    def _is_map_like(obj) -> bool:
+        """
+        兼容原生 dict 与 tmdbv3api 返回的 AsObj 对象（AsObj 未继承 dict，但支持 .get / .copy / 下标访问）
+        """
+        return isinstance(obj, dict) or (obj is not None and hasattr(obj, "get"))
+
+    @staticmethod
+    def _copy_tmdb_obj(obj):
+        if isinstance(obj, dict):
+            return dict(obj)
+        if obj is not None and hasattr(obj, "copy"):
+            return obj.copy()
+        return obj
+
+    @staticmethod
     def is_smart_offset_enabled() -> bool:
         openai_cfg = Config().get_config('openai') or {}
         return bool(openai_cfg.get("smart_episode_offset"))
@@ -489,7 +504,7 @@ class Media:
             return cached[1]
         raw_eps = self.get_tmdb_season_episodes(tmdbid=tmdbid, season=int(season)) or []
         asc_eps = sorted(
-            [e for e in raw_eps if isinstance(e, dict) and e.get("episode_number")],
+            [e for e in raw_eps if self._is_map_like(e) and e.get("episode_number")],
             key=lambda x: int(x.get("episode_number") or 0),
         )
         if asc_eps:
@@ -525,12 +540,12 @@ class Media:
             return (start_ep - 1) if start_ep > 1 else None
         return None
 
-    def _resolve_merged_s1_offset(self, tmdb_info: dict, sub_season: int, sample_name: str = ""):
+    def _resolve_merged_s1_offset(self, tmdb_info, sub_season: int, sample_name: str = ""):
         """
         解析「TMDB 仅单季（Season 1 多集）、字幕组标 S02/S03...」的正向集数偏移：
         命中结果长效缓存 90 天（且写入 MetaHelper 持久化）；未命中时不缓存失败结果。
         """
-        if not isinstance(tmdb_info, dict) or not tmdb_info.get("id") or int(sub_season) < 2:
+        if not self._is_map_like(tmdb_info) or not tmdb_info.get("id") or int(sub_season) < 2:
             return None
         tid = str(tmdb_info.get("id"))
         s_num = int(sub_season)
@@ -585,21 +600,25 @@ class Media:
 
     def map_episode_with_tmdb_seasons(
         self,
-        tmdb_info: dict,
+        tmdb_info,
         cur_season: int,
         begin_ep: int,
         end_ep=None,
         local_season_counts: dict = None,
+        local_season_max_ep: dict = None,
         min_ep_in_season: int = None,
+        max_ep_in_season: int = None,
         sample_name: str = "",
     ) -> tuple:
         """
         双向智能季集换算：
         1) TMDB 分多季（如 S01=12, S02=12）、字幕组发连号（如 13~24 或全集 01~37）-> 自动减前序季集数映射为 S02E01 等；
-        2) TMDB 合并为单季（仅 S01 共 50 集）、字幕组自拆多季（S02E01...）-> 优先累加同包本地前序季集数，否则调用双层缓存 AI/Tavily/播出日断档映射为 S01E(1+offset)。
+        2) TMDB 合并为单季（仅 S01 共 24/50 集）、字幕组自拆多季（S02...）：
+           - 若字幕组 S2 从 01 重新编号（01~12）-> 季号归并为 S01 且累加前序季偏移（S01E13~S01E24）；
+           - 若字幕组虽分了 S1/S2 文件夹但集号本身已是连号（S1: 01~12, S2: 13~24）-> 只将季号归并为 S01、不重复加集数（S01E13~S01E24）。
         返回: (new_season, new_begin_ep, new_end_ep)
         """
-        if not isinstance(tmdb_info, dict) or begin_ep is None:
+        if not self._is_map_like(tmdb_info) or begin_ep is None:
             return cur_season, begin_ep, end_ep
         sea = int(cur_season if cur_season is not None else 1)
         b_ep = int(begin_ep)
@@ -610,7 +629,7 @@ class Media:
         raw_seasons = tmdb_info.get("seasons")
         if raw_seasons is None and tmdb_info.get("id"):
             full_info = self.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdb_info.get("id"))
-            if isinstance(full_info, dict):
+            if self._is_map_like(full_info):
                 raw_seasons = full_info.get("seasons")
                 tmdb_info["seasons"] = raw_seasons or []
 
@@ -618,7 +637,7 @@ class Media:
             [
                 {"season_number": int(s.get("season_number") or 0), "episode_count": int(s.get("episode_count") or 0)}
                 for s in (raw_seasons or [])
-                if isinstance(s, dict) and int(s.get("season_number") or 0) > 0
+                if self._is_map_like(s) and int(s.get("season_number") or 0) > 0
             ],
             key=lambda x: x["season_number"],
         )
@@ -630,19 +649,39 @@ class Media:
 
         # 方向 B：TMDB 只有第 1 季（max_tmdb_season == 1），但字幕组标了 S02 / S03...
         if len(reg_seasons) == 1 and max_tmdb_season == 1 and sea >= 2:
-            # B1：若当前转移的是包含 S01..S(sea) 的多季大合集，直接累加包内前序季集数（0 网络请求）
+            s1_total = season_ep_map.get(1, 0)
+            cur_min = int(min_ep_in_season) if min_ep_in_season is not None else b_ep
+            cur_max = int(max_ep_in_season) if max_ep_in_season is not None else (e_ep if e_ep is not None else b_ep)
+
+            # B1：若当前同批次包含 S01..S(sea) 多个文件夹（0 网络请求直接区分「连号」与「重置集号」）
             if isinstance(local_season_counts, dict) and all(
                 local_season_counts.get(prev_s, 0) > 0 for prev_s in range(1, sea)
             ):
                 local_off = sum(int(local_season_counts[prev_s]) for prev_s in range(1, sea))
+                prev_max = (
+                    max((int(local_season_max_ep.get(prev_s) or 0) for prev_s in range(1, sea)), default=local_off)
+                    if isinstance(local_season_max_ep, dict)
+                    else local_off
+                )
+                if cur_min > prev_max and prev_max > 0:
+                    return 1, b_ep, e_ep
                 new_e = (e_ep + local_off) if e_ep is not None else None
                 return 1, b_ep + local_off, new_e
 
-            # B2：单独下载第 N 季或 Mikan 追更 -> 查 90 天偏移缓存 / 6 小时分集表 + AI/Tavily/断档期
+            # B2：单独下载/转移第 N 季或 Mikan 追更 -> 查 90 天偏移缓存 / 6 小时分集表 + AI/Tavily/断档期
             resolved_off = self._resolve_merged_s1_offset(tmdb_info, sub_season=sea, sample_name=sample_name)
             if resolved_off and resolved_off > 0:
+                if cur_min > resolved_off and (
+                    cur_max > cur_min or (s1_total > 0 and b_ep <= s1_total and b_ep + resolved_off > s1_total)
+                ):
+                    return 1, b_ep, e_ep
                 new_e = (e_ep + resolved_off) if e_ep is not None else None
                 return 1, b_ep + resolved_off, new_e
+
+            # B3：无停播断档的连续多期单季番离线兜底（TMDB 不存在第 2 季，且当前 S2 起始集号已是 >=10 的后半程连号并落在 S01 总集数内）
+            if cur_min >= 10 and (s1_total <= 0 or cur_max <= s1_total):
+                return 1, b_ep, e_ep
+
             return sea, b_ep, e_ep
 
         # 方向 A：TMDB 有多季（len >= 2），字幕组按总集数连号命名
@@ -751,7 +790,7 @@ class Media:
         candidates = []
 
         def _add_item(item, default_type):
-            if not isinstance(item, dict):
+            if not self._is_map_like(item):
                 return
             tmdb_id = item.get("id")
             raw_mt = item.get("media_type") or default_type
@@ -1604,8 +1643,12 @@ class Media:
                     s_val = int(mi.begin_season if mi.begin_season is not None else 1)
                     if s_val > 0 and mi.begin_episode is not None:
                         local_sea_eps.setdefault(s_val, set()).add(int(mi.begin_episode))
+                        if mi.end_episode is not None:
+                            local_sea_eps[s_val].add(int(mi.end_episode))
                 local_sea_counts = {s_k: len(ep_set) for s_k, ep_set in local_sea_eps.items()}
+                local_sea_max_ep = {s_k: max(ep_set) for s_k, ep_set in local_sea_eps.items() if ep_set}
                 min_ep_by_sea = {s_k: min(ep_set) for s_k, ep_set in local_sea_eps.items() if ep_set}
+                max_ep_by_sea = {s_k: max(ep_set) for s_k, ep_set in local_sea_eps.items() if ep_set}
 
                 for fp, mi in pairs:
                     cur_s = int(mi.begin_season if mi.begin_season is not None else 1)
@@ -1615,10 +1658,15 @@ class Media:
                         begin_ep=mi.begin_episode,
                         end_ep=mi.end_episode,
                         local_season_counts=local_sea_counts,
+                        local_season_max_ep=local_sea_max_ep,
                         min_ep_in_season=min_ep_by_sea.get(cur_s),
+                        max_ep_in_season=max_ep_by_sea.get(cur_s),
                         sample_name=os.path.basename(fp),
                     )
-                    mi.begin_season = new_s
+                    if new_s != cur_s:
+                        mi.set_season(new_s)
+                    else:
+                        mi.begin_season = new_s
                     mi.begin_episode = new_b_ep
                     mi.end_episode = new_e_ep
 
@@ -1864,18 +1912,18 @@ class Media:
             cached = self._tmdb_detail_cache.get(cache_key)
             if not cached and not app_key:
                 cached = self._tmdb_detail_cache.get(("movie", str(tmdbid), lang_key, "all"))
-            if cached and cached[0] > now and isinstance(cached[1], dict):
-                return dict(cached[1])
+            if cached and cached[0] > now and self._is_map_like(cached[1]):
+                return self._copy_tmdb_obj(cached[1])
 
             log.info("【Meta】正在查询TMDB电影：%s ..." % tmdbid)
             tmdbinfo = self.movie.details(tmdbid, append_to_response)
             if tmdbinfo:
                 log.info(f"【Meta】{tmdbid} 查询结果：{tmdbinfo.get('title')}")
-                if isinstance(tmdbinfo, dict):
+                if self._is_map_like(tmdbinfo):
                     if len(self._tmdb_detail_cache) >= 512:
                         self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
-                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
-                    return dict(tmdbinfo)
+                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, self._copy_tmdb_obj(tmdbinfo))
+                    return self._copy_tmdb_obj(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))
@@ -2056,18 +2104,18 @@ class Media:
             cached = self._tmdb_detail_cache.get(cache_key)
             if not cached and not app_key:
                 cached = self._tmdb_detail_cache.get(("tv", str(tmdbid), lang_key, "all"))
-            if cached and cached[0] > now and isinstance(cached[1], dict):
-                return dict(cached[1])
+            if cached and cached[0] > now and self._is_map_like(cached[1]):
+                return self._copy_tmdb_obj(cached[1])
 
             log.info("【Meta】正在查询TMDB电视剧：%s ..." % tmdbid)
             tmdbinfo = self.tv.details(tmdbid, append_to_response)
             if tmdbinfo:
                 log.info(f"【Meta】{tmdbid} 查询结果：{tmdbinfo.get('name')}")
-                if isinstance(tmdbinfo, dict):
+                if self._is_map_like(tmdbinfo):
                     if len(self._tmdb_detail_cache) >= 512:
                         self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
-                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
-                    return dict(tmdbinfo)
+                    self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, self._copy_tmdb_obj(tmdbinfo))
+                    return self._copy_tmdb_obj(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))
@@ -2144,16 +2192,16 @@ class Media:
             cache_key = ("tv_season", str(tmdbid), int(season), lang_key)
             now = time.time()
             cached = self._tmdb_detail_cache.get(cache_key)
-            if cached and cached[0] > now and isinstance(cached[1], dict):
-                return dict(cached[1])
+            if cached and cached[0] > now and self._is_map_like(cached[1]):
+                return self._copy_tmdb_obj(cached[1])
 
             log.info("【Meta】正在查询TMDB电视剧：%s，季：%s ..." % (tmdbid, season))
             tmdbinfo = self.tv.season_details(tmdbid, season)
-            if isinstance(tmdbinfo, dict) and tmdbinfo:
+            if tmdbinfo and self._is_map_like(tmdbinfo):
                 if len(self._tmdb_detail_cache) >= 512:
                     self._tmdb_detail_cache.pop(next(iter(self._tmdb_detail_cache)), None)
-                self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, dict(tmdbinfo))
-                return dict(tmdbinfo)
+                self._tmdb_detail_cache[cache_key] = (now + self._TMDB_DETAIL_TTL, self._copy_tmdb_obj(tmdbinfo))
+                return self._copy_tmdb_obj(tmdbinfo)
             return tmdbinfo or {}
         except Exception as e:
             print(str(e))

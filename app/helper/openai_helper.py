@@ -970,9 +970,9 @@ class OpenAiHelper:
         try:
             compact_eps = []
             for ep in (s1_episodes or [])[:120]:
-                if isinstance(ep, dict) and ep.get("episode_number"):
+                if hasattr(ep, "get") and ep.get("episode_number"):
                     compact_eps.append({
-                        "ep": int(ep["episode_number"]),
+                        "ep": int(ep.get("episode_number")),
                         "air_date": str(ep.get("air_date") or ""),
                         "name": str(ep.get("name") or "")[:40],
                     })

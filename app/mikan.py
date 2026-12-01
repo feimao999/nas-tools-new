@@ -632,7 +632,14 @@ class MikanManager:
         Thread(target=_worker, args=(missing,), daemon=True).start()
 
     @staticmethod
-    def _extract_images_from_mediainfo(media_info, tmdb_info: dict = None) -> tuple:
+    def _is_map_like(obj) -> bool:
+        """
+        兼容原生 dict 与 tmdbv3api 返回的 AsObj 对象
+        """
+        return isinstance(obj, dict) or (obj is not None and hasattr(obj, "get"))
+
+    @classmethod
+    def _extract_images_from_mediainfo(cls, media_info, tmdb_info=None) -> tuple:
         """
         返回 (横版背景图 image, 竖版海报图 poster)，与「电视剧订阅」保持完全一致
         """
@@ -657,7 +664,7 @@ class MikanManager:
                 except Exception:
                     pass
 
-        if isinstance(tmdb_info, dict):
+        if cls._is_map_like(tmdb_info):
             if not horiz and tmdb_info.get("backdrop_path"):
                 try:
                     horiz = Config().get_tmdbimage_url(tmdb_info.get("backdrop_path"), prefix="w500")
@@ -1126,13 +1133,13 @@ class MikanManager:
         except Exception as e:
             ExceptionUtils.exception_traceback(e)
             tmdb_info = None
-        if not isinstance(tmdb_info, dict) or not tmdb_info.get("id"):
+        if not self._is_map_like(tmdb_info) or not tmdb_info.get("id"):
             return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
 
         regular_seasons = []
         special_season = None
         for s in (tmdb_info.get("seasons") or []):
-            if not isinstance(s, dict):
+            if not self._is_map_like(s):
                 continue
             try:
                 s_no = int(s.get("season_number"))
@@ -1182,7 +1189,7 @@ class MikanManager:
 
         episodes_list = []
         for ep in (season_detail.get("episodes") or []):
-            if not isinstance(ep, dict):
+            if not self._is_map_like(ep):
                 continue
             try:
                 ep_no = int(ep.get("episode_number"))
@@ -1610,6 +1617,8 @@ class MikanManager:
                 return f"S{target_sea:02d}E{ep_num + delta:02d}"
             if delta > 0:
                 return f"S{target_sea:02d}E{ep_num + delta:02d}"
+            if delta == 0 and target_sea != sea_num:
+                return f"S{target_sea:02d}E{ep_num:02d}"
 
         # 仅在出现异常信号（季号 >= 2 或集号超出本季合理集数）时才首次查询换算并持久化到该卡
         total_ep = int(sub.get("total_episodes") or 0)
@@ -1619,7 +1628,7 @@ class MikanManager:
 
         try:
             tmdb_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdbid)
-            if not isinstance(tmdb_info, dict) or not tmdb_info.get("id"):
+            if not self._is_map_like(tmdb_info) or not tmdb_info.get("id"):
                 return ep_key
             new_s, new_ep, _ = self.media.map_episode_with_tmdb_seasons(
                 tmdb_info=tmdb_info,
