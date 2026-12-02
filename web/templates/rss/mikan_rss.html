@@ -931,14 +931,15 @@
     }
     var curFormSea = parseInt($("#mikan_sub_season").val(), 10) || 1;
     var seaObj = null;
+    var regSeasonCnt = 0;
     for (var i = 0; i < MIKAN_TMDB_SEASONS_CACHE.length; i++) {
+      if (MIKAN_TMDB_SEASONS_CACHE[i].season_number > 0) regSeasonCnt++;
       if (MIKAN_TMDB_SEASONS_CACHE[i].season_number === MIKAN_TMDB_EP_ACTIVE_SEASON) {
         seaObj = MIKAN_TMDB_SEASONS_CACHE[i];
-        break;
       }
     }
     var epCnt = seaObj ? (seaObj.episode_count || 0) : 0;
-    if (MIKAN_TMDB_EP_ACTIVE_SEASON !== curFormSea) {
+    if (MIKAN_TMDB_EP_ACTIVE_SEASON !== curFormSea && regSeasonCnt >= 2) {
       btn.text("设为订阅季 (第 " + MIKAN_TMDB_EP_ACTIVE_SEASON + " 季 / " + epCnt + " 集)").show();
     } else {
       btn.hide();
@@ -1039,8 +1040,12 @@
           '</tr>';
       }
       var curLabel = d.active_season === 0 ? "特别篇 (S00)" : ("第 " + d.active_season + " 季");
+      var fbNote = d.fallback_from_season
+        ? (' · <span class="text-azure">TMDB 未拆分第 ' + d.fallback_from_season + ' 季，已自动展示合并季</span>')
+        : '';
       $("#mikan_tmdb_ep_status").html(
         curLabel + ' 共 <strong>' + eps.length + '</strong> 集' +
+        fbNote +
         (dlCnt > 0 ? (' · <span class="text-green">当前订阅已记录下载 ' + dlCnt + ' 集</span>') : '') +
         ' <span class="text-muted">（悬停行可查看分集简介）</span>'
       );
@@ -1079,6 +1084,10 @@
         return;
       }
       MIKAN_PREVIEW_CACHE = ret.items || [];
+      if (ret.total_episodes && ret.total_episodes > 0 && $("#mikan_sub_total_ep").data("manualDirty") !== "1" && (parseInt($("#mikan_sub_total_ep").val(), 10) || 0) === 0) {
+        $("#mikan_sub_total_ep").val(ret.total_episodes);
+        MIKAN_MODAL_STATE_DIRTY = true;
+      }
       if (!subId) {
         for (var i = 0; i < MIKAN_PREVIEW_CACHE.length; i++) {
           var it = MIKAN_PREVIEW_CACHE[i];

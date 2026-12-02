@@ -5462,7 +5462,7 @@ class WebAction:
                     sub = dict(sub)
                     sub["rss_url"] = rss_url
                 items = mgr.fetch_rss_items(sub)
-                return {"code": 0, "items": items}
+                return {"code": 0, "items": items, "total_episodes": int(sub.get("total_episodes") or 0)}
         if not rss_url:
             return {"code": 1, "msg": "请先填写 RSS 链接", "items": []}
         p_override = None if proxy in ("", None, "default") else mgr._to_bool(proxy)

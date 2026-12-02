@@ -369,13 +369,14 @@ class MikanManager:
         """
         从 Mikan RSS 提取频道番剧标题与最新一条真实种子名，辅助自动 TMDB 识别
         """
-        hints = {"channel_title": "", "sample_torrent": "", "subgroup_name": ""}
+        hints = {"channel_title": "", "sample_torrent": "", "subgroup_name": "", "articles": None}
         if not rss_url:
             return hints
         defaults = self.get_default_settings()
         target_url = self._resolve_rss_url(rss_url, defaults)
         try:
             articles = self.rsshelper.parse_rssxml(target_url, proxy=use_proxy) or []
+            hints["articles"] = articles
             if articles:
                 first_title = str(articles[0].get("title") or "").strip()
                 hints["sample_torrent"] = first_title
@@ -400,9 +401,144 @@ class MikanManager:
                 pass
         return hints
 
-    def _pick_season_and_episodes(self, tmdb_info: dict, hint_season=None, hint_title: str = "") -> tuple:
+    def _calc_merged_s1_season_episodes(
+        self,
+        tmdb_info,
+        season_num: int,
+        rss_url: str = "",
+        rss_articles: list = None,
+        sample_title: str = "",
+        use_proxy: bool = False,
+        disable_offset: bool = False,
+        sub: dict = None,
+    ) -> int:
         """
-        根据 TMDB 详情确定季号与该季当前总集数
+        当 TMDB 仅合并为单季（仅存在 Season 1，无第 2 季等），而 Mikan 订阅词条为第 2 季+ 时：
+        结合智能季集偏移推导本季在 TMDB Season 1 中的起始集偏移（如 12），自动算出本季实际集数（如 24 - 12 = 12）。
+        """
+        if disable_offset or int(season_num or 0) < 2:
+            return 0
+        if not bool((Config().get_config("openai") or {}).get("smart_episode_offset")):
+            return 0
+        if not self._is_map_like(tmdb_info) or not tmdb_info.get("id"):
+            return 0
+
+        reg_seasons = [
+            s for s in (tmdb_info.get("seasons") or [])
+            if self._is_map_like(s) and int(s.get("season_number") or 0) > 0
+        ]
+        if len(reg_seasons) != 1 or int(reg_seasons[0].get("season_number") or 0) != 1:
+            return 0
+
+        s1_total = self._safe_nonneg_int(reg_seasons[0].get("episode_count"), 0)
+        if s1_total <= 0:
+            return 0
+
+        tid = str(tmdb_info.get("id"))
+        s_num = int(season_num)
+        offset = None
+
+        # 1) 优先复用订阅卡已持久化的正向偏移（如重置编号 S02E01 -> S01E13，delta=12）
+        if isinstance(sub, dict):
+            cached = sub.get("cached_ep_offset")
+            if isinstance(cached, dict) and cached.get("src_season") == s_num and cached.get("target_season") == 1:
+                c_delta = int(cached.get("delta") or 0)
+                if 0 < c_delta < s1_total:
+                    offset = c_delta
+
+        # 2) 检查 Media 90 天偏移缓存与 TMDB S01 播出日期断档（>=75天），0 AI 消耗
+        s1_eps = []
+        mem_cache_dict = getattr(self.media, "_cour_offset_cache", None)
+        if offset is None and isinstance(mem_cache_dict, dict):
+            mem_hit = mem_cache_dict.get((tid, s_num))
+            if isinstance(mem_hit, tuple) and len(mem_hit) >= 2 and mem_hit[0] > time.time() and 0 < int(mem_hit[1]) < s1_total:
+                offset = int(mem_hit[1])
+        if offset is None and getattr(self.media, "meta", None):
+            try:
+                persisted = self.media.meta.get_meta_data_by_key(f"[OFFSET]{tid}-S{s_num:02d}")
+                if isinstance(persisted, dict):
+                    raw_poff = persisted.get("offset")
+                    if isinstance(raw_poff, int) and not isinstance(raw_poff, bool) and 0 < raw_poff < s1_total:
+                        offset = raw_poff
+            except Exception:
+                pass
+        if hasattr(self.media, "_get_cached_season_episodes"):
+            try:
+                cand_eps_list = self.media._get_cached_season_episodes(tid, season=1)
+                if isinstance(cand_eps_list, list):
+                    s1_eps = cand_eps_list
+            except Exception:
+                s1_eps = []
+        if offset is None and s1_eps and hasattr(self.media, "_infer_offset_from_air_date_gaps"):
+            gap_off = self.media._infer_offset_from_air_date_gaps(s1_eps, s_num)
+            if isinstance(gap_off, int) and not isinstance(gap_off, bool) and 0 < gap_off < s1_total:
+                offset = gap_off
+
+        # 3) 检查当前 Mikan RSS 种子的起始集号（针对连续半年番无停播断档、字幕组直接从 13 集开始发连号的场景，0 AI 消耗）
+        articles = rss_articles
+        if offset is None and articles is None and rss_url:
+            try:
+                target_url = self._resolve_rss_url(rss_url, self.get_default_settings())
+                articles = self.rsshelper.parse_rssxml(target_url, proxy=use_proxy) or []
+            except Exception:
+                articles = []
+        if offset is None and articles:
+            single_eps = []
+            range_eps = []
+            for art in articles:
+                t_str = str((art or {}).get("title") or "").strip()
+                if not t_str or self.is_recap_episode(t_str):
+                    continue
+                if not sample_title:
+                    sample_title = t_str
+                ek = self.extract_episode_key(t_str, default_season=s_num)
+                m_single = re.match(r"^S\d+E(\d+)$", ek or "", re.I)
+                if m_single:
+                    single_eps.append(int(m_single.group(1)))
+                else:
+                    m_rng = re.match(r"^S\d+E(\d+)-E(\d+)$", ek or "", re.I)
+                    if m_rng:
+                        range_eps.append(int(m_rng.group(1)))
+            cand_eps = single_eps or range_eps
+            if cand_eps:
+                min_rss_ep = min(cand_eps)
+                if 1 < min_rss_ep <= s1_total and (min_rss_ep >= 10 or max(cand_eps) > 12):
+                    offset = min_rss_ep - 1
+
+        # 4) 若字幕组从 01 重置编号且无 75 天断档，调用 Media 单季偏移解析（AI 原生联网 / Tavily，命中后自动缓存 90 天）
+        if offset is None and hasattr(self.media, "_resolve_merged_s1_offset"):
+            resolved = self.media._resolve_merged_s1_offset(
+                tmdb_info,
+                sub_season=s_num,
+                sample_name=sample_title,
+            )
+            if isinstance(resolved, int) and not isinstance(resolved, bool) and 0 < resolved < s1_total:
+                offset = resolved
+
+        if offset is None or offset <= 0 or offset >= s1_total:
+            return 0
+
+        end_ep = s1_total
+        if s1_eps and hasattr(self.media, "_infer_offset_from_air_date_gaps"):
+            next_off = self.media._infer_offset_from_air_date_gaps(s1_eps, s_num + 1)
+            if isinstance(next_off, int) and not isinstance(next_off, bool) and offset < next_off <= s1_total:
+                end_ep = next_off
+
+        return max(0, end_ep - offset)
+
+    def _pick_season_and_episodes(
+        self,
+        tmdb_info,
+        hint_season=None,
+        hint_title: str = "",
+        rss_url: str = "",
+        rss_articles: list = None,
+        use_proxy: bool = False,
+        disable_offset: bool = False,
+        sub: dict = None,
+    ) -> tuple:
+        """
+        根据 TMDB 详情确定季号与该季当前总集数（当 TMDB 合并为单季而 Mikan 为第 2 季+ 时，结合偏移量自动换算本季集数）
         """
         season_num = None
         if hint_season is not None and str(hint_season).strip() != "":
@@ -436,6 +572,17 @@ class MikanManager:
             cnt = self.media.get_tmdb_season_episodes_num(tv_info=tmdb_info, season=int(season_num))
             if cnt and int(cnt) > 0:
                 ep_count = int(cnt)
+            elif int(season_num) >= 2 and not disable_offset:
+                ep_count = self._calc_merged_s1_season_episodes(
+                    tmdb_info=tmdb_info,
+                    season_num=int(season_num),
+                    rss_url=rss_url,
+                    rss_articles=rss_articles,
+                    sample_title=hint_title,
+                    use_proxy=use_proxy,
+                    disable_offset=disable_offset,
+                    sub=sub,
+                )
         except Exception:
             pass
 
@@ -687,6 +834,8 @@ class MikanManager:
         tmdbid: str = "",
         season=None,
         use_proxy: bool = False,
+        disable_offset: bool = False,
+        sub: dict = None,
     ) -> dict:
         """
         通过指定 TMDB 编号或自动识别（RSS 番剧名 / 种子名 -> AI+Tavily+TMDB）刮削横版剧照、中文名、年份与总集数
@@ -707,6 +856,7 @@ class MikanManager:
         media_info = None
         tmdb_info = None
         hint_title_for_season = name or ""
+        rss_hints = {}
 
         if clean_tmdbid and clean_tmdbid.isdigit():
             try:
@@ -747,6 +897,11 @@ class MikanManager:
             tmdb_info=tmdb_info,
             hint_season=explicit_season,
             hint_title=hint_title_for_season,
+            rss_url=rss_url,
+            rss_articles=rss_hints.get("articles") if isinstance(rss_hints, dict) else None,
+            use_proxy=use_proxy,
+            disable_offset=disable_offset,
+            sub=sub,
         )
         horiz_img, vert_poster = self._extract_images_from_mediainfo(media_info, tmdb_info)
         first_air = str(tmdb_info.get("first_air_date") or "")
@@ -794,6 +949,18 @@ class MikanManager:
                 return False
             sea_num = self._safe_positive_int(sub.get("season"), 1)
             new_ep = self.media.get_tmdb_season_episodes_num(tv_info=tmdb_info, season=sea_num)
+            if (not new_ep or int(new_ep) <= 0) and sea_num >= 2 and not sub.get("disable_episode_offset"):
+                defaults = self.get_default_settings()
+                use_proxy = defaults.get("proxy", False) if sub.get("proxy") is None else bool(sub.get("proxy"))
+                new_ep = self._calc_merged_s1_season_episodes(
+                    tmdb_info=tmdb_info,
+                    season_num=sea_num,
+                    rss_url=sub.get("rss_url") or "",
+                    sample_title=sub.get("name") or "",
+                    use_proxy=use_proxy,
+                    disable_offset=False,
+                    sub=sub,
+                )
             if new_ep and int(new_ep) > 0:
                 sub["total_episodes"] = int(new_ep)
             if not sub.get("image"):
@@ -923,6 +1090,11 @@ class MikanManager:
 
         # 仅对新订阅或之前尚未识别到 TMDB 的订阅执行第 1 次 TMDB 刮削
         scraped = {"matched": False}
+        init_disable_off = (
+            self._to_bool(payload.get("disable_episode_offset"))
+            if "disable_episode_offset" in payload
+            else bool((existing_sub or {}).get("disable_episode_offset", False))
+        )
         if not existing_sub or not existing_sub.get("tmdbid") or explicit_tmdbid:
             scraped = self.scrape_tmdb_meta(
                 name=raw_name,
@@ -930,6 +1102,8 @@ class MikanManager:
                 tmdbid=explicit_tmdbid,
                 season=explicit_season,
                 use_proxy=use_proxy,
+                disable_offset=init_disable_off,
+                sub=existing_sub,
             )
 
         if not subgroup_name and scraped.get("subgroup_hint"):
@@ -1084,7 +1258,19 @@ class MikanManager:
             return 1, "请输入纯数字 TMDB 编号", None
         if hasattr(self.media, "clear_tmdb_detail_cache"):
             self.media.clear_tmdb_detail_cache(clean_id)
-        scraped = self.scrape_tmdb_meta(tmdbid=clean_id, season=season)
+        existing_sub = self.get_subscription(sub_id) if sub_id else {}
+        defaults = self.get_default_settings()
+        sub_proxy = existing_sub.get("proxy") if isinstance(existing_sub, dict) else None
+        use_proxy = defaults.get("proxy", False) if sub_proxy is None else bool(sub_proxy)
+        scraped = self.scrape_tmdb_meta(
+            name=(existing_sub.get("name") or "") if isinstance(existing_sub, dict) else "",
+            rss_url=(existing_sub.get("rss_url") or "") if isinstance(existing_sub, dict) else "",
+            tmdbid=clean_id,
+            season=season,
+            use_proxy=use_proxy,
+            disable_offset=bool(existing_sub.get("disable_episode_offset")) if isinstance(existing_sub, dict) else False,
+            sub=existing_sub if isinstance(existing_sub, dict) else None,
+        )
         if not scraped.get("matched"):
             return 1, f"未能从 TMDB 查询到编号 {clean_id} 的剧集信息", None
 
@@ -1164,6 +1350,7 @@ class MikanManager:
             seasons_list.append(special_season)
 
         active_season = None
+        fallback_from_season = None
         if season is not None and str(season).strip() != "":
             try:
                 cand_s = int(season)
@@ -1171,6 +1358,10 @@ class MikanManager:
                     active_season = cand_s
             except (TypeError, ValueError):
                 active_season = None
+        valid_season_nums = {s["season_number"] for s in seasons_list}
+        if active_season is not None and active_season > 0 and regular_seasons and active_season not in valid_season_nums:
+            fallback_from_season = active_season
+            active_season = regular_seasons[0]["season_number"]
         if active_season is None:
             active_season = regular_seasons[0]["season_number"] if regular_seasons else 1
 
@@ -1212,6 +1403,7 @@ class MikanManager:
             "tmdbid": clean_id,
             "show_name": str(tmdb_info.get("name") or tmdb_info.get("original_name") or ""),
             "active_season": active_season,
+            "fallback_from_season": fallback_from_season,
             "seasons": seasons_list,
             "episodes": episodes_list,
         }
@@ -1266,9 +1458,36 @@ class MikanManager:
                     cur["next_tmdb_ep_check_ts"] = 0
                     user_changed_total_ep = True
 
-            # 若用户修改了 TMDB 编号或季号，自动重新拉取 TMDB 横版海报、剧名与集数
-            if new_tmdbid and new_tmdbid.isdigit() and (new_tmdbid != old_tmdbid or new_season != old_season):
-                scraped = self.scrape_tmdb_meta(tmdbid=new_tmdbid, season=new_season)
+            next_disable_off = (
+                self._to_bool(data.get("disable_episode_offset"))
+                if "disable_episode_offset" in data
+                else bool(cur.get("disable_episode_offset", False))
+            )
+            re_enabled_offset = bool(cur.get("disable_episode_offset")) and not next_disable_off
+
+            # 若用户修改了 TMDB 编号或季号（或之前因 TMDB 单季合并导致集数为 0 且未手动锁定），自动重新拉取集数
+            need_rescrape = bool(
+                new_tmdbid
+                and new_tmdbid.isdigit()
+                and (
+                    new_tmdbid != old_tmdbid
+                    or new_season != old_season
+                    or (re_enabled_offset and not user_changed_total_ep and not cur.get("manual_total_episodes") and old_total_ep == 0)
+                )
+            )
+            if need_rescrape:
+                defaults = self.get_default_settings()
+                sub_proxy = cur.get("proxy")
+                use_proxy = defaults.get("proxy", False) if sub_proxy is None else bool(sub_proxy)
+                scraped = self.scrape_tmdb_meta(
+                    name=cur.get("name") or "",
+                    rss_url=cur.get("rss_url") or "",
+                    tmdbid=new_tmdbid,
+                    season=new_season,
+                    use_proxy=use_proxy,
+                    disable_offset=next_disable_off,
+                    sub=cur,
+                )
                 if scraped.get("matched"):
                     # 若用户未同时手改标题，则同步更新为 TMDB 正确片名
                     if new_tmdbid != old_tmdbid:
@@ -1788,6 +2007,40 @@ class MikanManager:
             return []
 
         articles = self.rsshelper.parse_rssxml(target_url, proxy=use_proxy) or []
+        if (
+            articles
+            and isinstance(sub_or_url, dict)
+            and def_season >= 2
+            and int(sub_or_url.get("total_episodes") or 0) == 0
+            and not sub_or_url.get("manual_total_episodes")
+            and not sub_or_url.get("disable_episode_offset")
+            and str(sub_or_url.get("tmdbid") or "").isdigit()
+        ):
+            try:
+                t_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=str(sub_or_url.get("tmdbid")))
+                inferred_ep = self._calc_merged_s1_season_episodes(
+                    tmdb_info=t_info,
+                    season_num=def_season,
+                    rss_url=raw_url,
+                    rss_articles=articles,
+                    sample_title=sub_or_url.get("name") or "",
+                    use_proxy=use_proxy,
+                    disable_offset=False,
+                    sub=sub_or_url,
+                )
+                if inferred_ep > 0:
+                    sub_or_url["total_episodes"] = inferred_ep
+                    if sub_or_url.get("id"):
+                        with _mikan_lock:
+                            subs_all = self.get_subscriptions()
+                            for i_s, item_s in enumerate(subs_all):
+                                if item_s.get("id") == sub_or_url["id"] and not item_s.get("manual_total_episodes"):
+                                    item_s["total_episodes"] = inferred_ep
+                                    subs_all[i_s] = self._normalize_item(item_s)
+                                    self._save_subscriptions(subs_all)
+                                    break
+            except Exception:
+                pass
         items = []
         for art in articles:
             title = (art.get("title") or "").strip()

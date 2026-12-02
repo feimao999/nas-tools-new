@@ -2540,6 +2540,113 @@ class TestMikanSubscriptionManager(unittest.TestCase):
         self.assertEqual(media_instance.map_episode_with_tmdb_seasons.call_count, 1)
         Config.openai_cfg = {}
 
+    def test_v423_merged_season_total_episodes_and_ep_table_fallback(self):
+        import importlib.util
+        import types
+
+        exc_mod = types.ModuleType("app.media.tmdbv3api.exceptions")
+        exc_mod.TMDbException = Exception
+        with patch.dict(sys.modules, {"app.media.tmdbv3api.exceptions": exc_mod}):
+            spec = importlib.util.spec_from_file_location(
+                "_real_as_obj_v423",
+                Path(__file__).resolve().parent.parent / "app" / "media" / "tmdbv3api" / "as_obj.py",
+            )
+            as_obj_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(as_obj_mod)
+            AsObj = as_obj_mod.AsObj
+
+        mgr, _, rss_instance, media_instance, _, _, _ = self._load_mikan_manager()
+        Config.openai_cfg = {"smart_episode_offset": True}
+
+        # TMDB 仅合并为单季 24 集（无第 2 季），因此 get_tmdb_season_episodes_num(season=2) 返回 0
+        asobj_tv_merged = AsObj(
+            id=216467,
+            name="合并单季24集番",
+            seasons=[
+                {"season_number": 0, "name": "特别篇", "episode_count": 2},
+                {"season_number": 1, "name": "第 1 季", "episode_count": 24},
+            ],
+        )
+        asobj_s1_det = AsObj(
+            id=4001,
+            season_number=1,
+            episodes=[{"episode_number": i, "name": f"第{i}话", "air_date": "2024-04-01"} for i in range(1, 25)],
+        )
+        media_instance.get_tmdb_info.return_value = asobj_tv_merged
+        media_instance.get_tmdb_season_episodes_num.side_effect = lambda tv_info, season: 24 if int(season) == 1 else 0
+        media_instance.get_tmdb_tv_season_detail = MagicMock(return_value=asobj_s1_det)
+        media_instance._cour_offset_cache = {}
+        media_instance._get_cached_season_episodes = MagicMock(return_value=[])
+        media_instance._resolve_merged_s1_offset = MagicMock(return_value=None)
+
+        # 1. 新增第 2 季 Mikan 订阅，RSS 从第 13 集开始连号 -> 本季总集数自动算为 24 - 12 = 12 集（不再是 0）
+        rss_instance.parse_rssxml.return_value = [
+            {"title": "[LoliHouse] 合并单季24集番 S2 - 14 [1080p]", "enclosure": "https://mikan/m_14.torrent", "size": 500},
+            {"title": "[LoliHouse] 合并单季24集番 S2 - 13 [1080p]", "enclosure": "https://mikan/m_13.torrent", "size": 500},
+        ]
+        _, _, sub_new = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=9501&subgroupid=101",
+            "name": "合并单季24集番 第二季",
+            "tmdbid": "216467",
+            "season": 2,
+            "enabled": False,
+        })
+        self.assertEqual(sub_new["season"], 2)
+        self.assertEqual(sub_new["total_episodes"], 12)
+
+        # 2. 对旧版本已创建、total_episodes 仍为 0 的第 2 季订阅：点「过滤与预览」(fetch_rss_items) 或「拉取海报与集数」均自动回填为 12
+        subs_raw = mgr.get_subscriptions()
+        subs_raw[0]["total_episodes"] = 0
+        mgr._save_subscriptions(subs_raw)
+        self.assertEqual(mgr.get_subscription(sub_new["id"])["total_episodes"], 0)
+        mgr.fetch_rss_items(mgr.get_subscription(sub_new["id"]))
+        self.assertEqual(mgr.get_subscription(sub_new["id"])["total_episodes"], 12)
+
+        subs_raw = mgr.get_subscriptions()
+        subs_raw[0]["total_episodes"] = 0
+        mgr._save_subscriptions(subs_raw)
+        r_code, _, r_item = mgr.rescrape_subscription_tmdb(sub_id=sub_new["id"], tmdbid="216467", season=2)
+        self.assertEqual(r_code, 0)
+        self.assertEqual(r_item["total_episodes"], 12)
+
+        # 3. 周常刷新验证：若开播首周 TMDB S01 仅录到 14 集（14-12=2），一周后补全为 24 集 -> 周检自动刷新为 12 集
+        asobj_airing_14 = AsObj(id=216467, name="合并单季24集番", seasons=[{"season_number": 1, "episode_count": 14}])
+        media_instance.get_tmdb_info.return_value = asobj_airing_14
+        _, _, r_init = mgr.rescrape_subscription_tmdb(sub_id=sub_new["id"], tmdbid="216467", season=2)
+        self.assertEqual(r_init["total_episodes"], 2)
+        media_instance.get_tmdb_info.return_value = asobj_tv_merged
+        sub_check = mgr.get_subscription(sub_new["id"])
+        sub_check["next_tmdb_ep_check_ts"] = 1
+        self.assertTrue(mgr.maybe_refresh_tmdb_episodes(sub_check, now_ts=9999999999))
+        self.assertEqual(sub_check["total_episodes"], 12)
+
+        # 4. 打开「TMDB 分集表」传入 season=2 时，自动回退展示合并的 S01（1~24 集）并返回 fallback_from_season=2
+        t_code, _, t_data = mgr.get_tmdb_episode_table(tmdbid="216467", season=2, sub_id=sub_new["id"])
+        self.assertEqual(t_code, 0)
+        self.assertEqual(t_data["active_season"], 1)
+        self.assertEqual(t_data["fallback_from_season"], 2)
+        self.assertEqual(len(t_data["episodes"]), 24)
+
+        # 5. 安全边界：若 TMDB 已经建了第 2 季占位（S01=12, S02=0），绝不从 S01 误减，保持 0 等待后续周常刷新
+        asobj_split_stub = AsObj(
+            id=216888,
+            name="已建S2占位番",
+            seasons=[
+                {"season_number": 1, "episode_count": 12},
+                {"season_number": 2, "episode_count": 0},
+            ],
+        )
+        media_instance.get_tmdb_info.return_value = asobj_split_stub
+        _, _, sub_stub = mgr.add_or_update_from_mikan({
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=9502&subgroupid=101",
+            "name": "已建S2占位番 第二季",
+            "tmdbid": "216888",
+            "season": 2,
+            "enabled": False,
+        })
+        self.assertEqual(sub_stub["total_episodes"], 0)
+        Config.openai_cfg = {}
+
 
 if __name__ == "__main__":
     unittest.main()
