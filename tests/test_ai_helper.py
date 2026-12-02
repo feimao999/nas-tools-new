@@ -1024,6 +1024,67 @@ class TestV40SlimmingAndCompatibility(unittest.TestCase):
         ):
             self.assertIn(kept, basic_html)
 
+    def test_config_monitor_handles_empty_category_path_safely(self):
+        import importlib.util
+
+        wd_events = types.ModuleType("watchdog.events")
+        wd_events.FileSystemEventHandler = object
+        wd_obs = types.ModuleType("watchdog.observers")
+        wd_obs.Observer = MagicMock(return_value=MagicMock())
+        wz_sec = types.ModuleType("werkzeug.security")
+        wz_sec.generate_password_hash = lambda s: s
+        app_conf = types.ModuleType("app.conf")
+        app_conf.SystemConfig = MagicMock
+        app_plugins = types.ModuleType("app.plugins")
+        app_plugins.PluginManager = MagicMock
+        web_action = types.ModuleType("web.action")
+        web_action.WebAction = MagicMock
+
+        cfg_load_cache = MagicMock()
+        cat_load_cache = MagicMock()
+        exc_utils = MagicMock()
+        sys.modules["app.utils"].ConfigLoadCache = cfg_load_cache
+        sys.modules["app.utils"].CategoryLoadCache = cat_load_cache
+        sys.modules["app.utils"].ExceptionUtils = exc_utils
+        sys.modules["app.utils"].StringUtils = MagicMock()
+        sys.modules["app.utils.commons"].INSTANCES = {}
+        sys.modules["app.utils.types"].SystemConfigKey = MagicMock()
+        sys.modules["app.utils.types"].BuiltinIndexerFileMd5 = MagicMock()
+        sys.modules["app.helper"].DbHelper = MagicMock
+        sys.modules["app.helper"].PluginHelper = MagicMock
+        sys.modules["app.helper"].ProgressHelper = MagicMock
+        sys.modules["app.media"].Category = MagicMock
+
+        Config.category_path = None
+
+        with patch.dict(
+            sys.modules,
+            {
+                "watchdog": types.ModuleType("watchdog"),
+                "watchdog.events": wd_events,
+                "watchdog.observers": wd_obs,
+                "werkzeug.security": wz_sec,
+                "app.conf": app_conf,
+                "app.plugins": app_plugins,
+                "web.action": web_action,
+            },
+        ):
+            spec = importlib.util.spec_from_file_location("test_initializer_mod", str(ROOT_DIR / "initializer.py"))
+            init_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(init_mod)
+
+            mon = init_mod.ConfigMonitor()
+            # 1) 防抖窗口内第2次收到 config.yaml 修改事件且 category_path=None，不应报错
+            cfg_load_cache.get.return_value = True
+            ev1 = types.SimpleNamespace(is_directory=False, src_path="/config/config.yaml")
+            mon.on_modified(ev1)
+            exc_utils.exception_traceback.assert_not_called()
+
+            # 2) 其他 yaml 文件修改且 category_path=None，同样不应报错
+            ev2 = types.SimpleNamespace(is_directory=False, src_path="/config/other.yaml")
+            mon.on_modified(ev2)
+            exc_utils.exception_traceback.assert_not_called()
+
     def test_chrome_display_cloudflare_stubs(self):
         from app.helper.chrome_helper import ChromeHelper, init_chrome
         from app.helper.display_helper import DisplayHelper
