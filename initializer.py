@@ -205,11 +205,19 @@ def update_config():
     except Exception as e:
         ExceptionUtils.exception_traceback(e)
 
-    # 站点数据刷新时间默认配置
+    # 清理已精简废弃的基础设置项
     try:
-        if "ptrefresh_date_cron" not in _config['pt']:
-            _config['pt']['ptrefresh_date_cron'] = '6'
-            overwrite_cofig = True
+        for _sec, _keys in (
+            ("app", ("releases_update_only",)),
+            ("pt", ("ptrefresh_date_cron", "force_enable_brush")),
+            ("laboratory", ("search_keyword", "search_tmdbweb", "use_douban_titles", "show_more_sites")),
+        ):
+            _sec_dict = _config.get(_sec)
+            if isinstance(_sec_dict, dict):
+                for _k in _keys:
+                    if _k in _sec_dict:
+                        _sec_dict.pop(_k, None)
+                        overwrite_cofig = True
     except Exception as e:
         ExceptionUtils.exception_traceback(e)
 

@@ -957,9 +957,7 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
         req_mock = MagicMock()
         ver_resp = MagicMock()
         ver_resp.json.return_value = {"tag_name": "v3.4.1.9", "html_url": "https://github.com/feimao999/nas-tools-new/releases/tag/v3.4.1.9"}
-        commit_resp = MagicMock()
-        commit_resp.json.return_value = {"sha": "1234567890"}
-        req_mock.get_res.side_effect = [ver_resp, commit_resp]
+        req_mock.get_res.return_value = ver_resp
         sys.modules["app.utils"].RequestUtils = MagicMock(return_value=req_mock)
 
         with patch.dict(
@@ -971,11 +969,11 @@ class TestMediaAIPriorityAndFallback(unittest.TestCase):
                 self.assertEqual(web_utils_mod.WebUtils.get_current_version(), "v3.4.1.9 abcdef1")
 
             ver, url = web_utils_mod.WebUtils.get_latest_version()
-            self.assertEqual(ver, "v3.4.1.9 1234567")
+            self.assertEqual(ver, "v3.4.1.9")
             self.assertEqual(url, "https://github.com/feimao999/nas-tools-new/releases/tag/v3.4.1.9")
             called_urls = [call[0][0] for call in req_mock.get_res.call_args_list]
             self.assertIn("https://api.github.com/repos/feimao999/nas-tools-new/releases/latest", called_urls)
-            self.assertIn("https://api.github.com/repos/feimao999/nas-tools-new/commits/master", called_urls)
+            self.assertNotIn("https://api.github.com/repos/feimao999/nas-tools-new/commits/master", called_urls)
 
 
 class TestV40SlimmingAndCompatibility(unittest.TestCase):
@@ -1002,6 +1000,29 @@ class TestV40SlimmingAndCompatibility(unittest.TestCase):
         fixuser_txt = (ROOT_DIR / "docker" / "rootfs" / "etc" / "s6-overlay" / "s6-rc.d" / "init-020-fixuser" / "run").read_text(encoding="utf-8")
         self.assertNotIn("/usr/lib/chromium", fixuser_txt)
         self.assertNotIn("/usr/bin/chromedriver", fixuser_txt)
+
+    def test_basic_settings_obsolete_options_removed(self):
+        basic_html = (ROOT_DIR / "web" / "templates" / "setting" / "basic.html").read_text(encoding="utf-8")
+        cfg_yaml = (ROOT_DIR / "config" / "config.yaml").read_text(encoding="utf-8")
+        self.assertEqual(basic_html.count("<div"), basic_html.count("</div>"))
+        for dead in (
+            "ptrefresh_date_cron",
+            "force_enable_brush",
+            "releases_update_only",
+            "use_douban_titles",
+            "show_more_sites",
+            "search_keyword",
+            "search_tmdbweb",
+        ):
+            self.assertNotIn(dead, basic_html)
+            self.assertNotIn(dead, cfg_yaml)
+        for kept in (
+            "openai.smart_episode_offset",
+            "openai.folder_summary_txt",
+            "laboratory.recognize_enhance_enable",
+            "laboratory.tmdb_cache_expire",
+        ):
+            self.assertIn(kept, basic_html)
 
     def test_chrome_display_cloudflare_stubs(self):
         from app.helper.chrome_helper import ChromeHelper, init_chrome

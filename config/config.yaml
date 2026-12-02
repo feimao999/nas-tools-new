@@ -54,8 +54,6 @@ app:
   wallpaper: bing
   # Debug mode
   debug: true
-  # 开启后，只有Releases更新，才会有更新提示
-  releases_update_only: false
 
 # 【配置媒体库信息】
 media:
@@ -161,8 +159,6 @@ pt:
   download_order: site
   # 【搜索结果数量限制】：每个站点返回搜索结果的最大数量
   site_search_result_num: 100
-  # 【强制开启刷流】：一般情况需要新人在考核期摸索完PT规则才可以开启刷流，开启后将会允许无视该规则强制刷流
-  force_enable_brush: false
 
 # 【AI 配置（支持 OpenAI / Claude / Gemini / 本地或兼容接口）】
 openai:
@@ -217,22 +213,14 @@ security:
 
 # 【实验室】
 laboratory:
-  # 【识别增强】：关键字猜想
-  search_keyword: false
-  # 【WEB识别增强】：通过TMDB WEB检索
-  search_tmdbweb: true
   # 【AI识别增强】通过 AI（OpenAI / Claude / Gemini / 本地 AI）识别文件名
   chatgpt_enable: false
   # 【增强识别V2】：开启后会使用增强识别V2识别，优先级最高，关闭后将使用原版的识别方式识别
   recognize_enhance_enable: true
   # 【TMDB缓存过期策略】：是否开启TMDB缓存过期策略，默认7天过期，过期缓存将被删除,  7天内访问过期时间可以被刷新
   tmdb_cache_expire: true
-  # 【默认搜索豆瓣资源】：开启将使用豆瓣进行电影电视剧的名称搜索，否则使用TMDB的数据
-  use_douban_titles: false
   # 【精确搜索使用英文名称】：开启后对于精确搜索场景（远程搜索、订阅搜索等）将会使用英文名检索站点资源以提升匹配度，但对有些站点资源标题全是中文的则需要关闭，否则匹配不到
   search_en_title: false
-  # 【显示更多内置站点】：开启后会展示更多内置站点，有些需要手动进行映射
-  show_more_sites: true
   # 【入库通知精简】：开启后会简化入库推送通知
   simplify_library_notification: false
   # 《使用Cloudflare Worker搭建Telegram Bot Api 代理》https://www.yuque.com/u21363723/nt6hcz/whq99ankmn87arcq?singleDoc

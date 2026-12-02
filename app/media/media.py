@@ -58,10 +58,9 @@ class Media:
         media = Config().get_config('media') or {}
         laboratory = Config().get_config('laboratory') or {}
         openai_cfg = Config().get_config('openai') or {}
-        # 辅助查询
-        self._search_keyword = laboratory.get("search_keyword")
-        # WEB辅助
-        self._search_tmdbweb = laboratory.get("search_tmdbweb")
+        # 旧版辅助识别与WEB爬虫识别已下线（统一由 AI 辅助识别接管）
+        self._search_keyword = False
+        self._search_tmdbweb = False
         # AI辅助与优先模式
         self._ai_priority = bool(openai_cfg.get("ai_priority"))
         self._chatgpt_enable = bool(laboratory.get("chatgpt_enable")) or self._ai_priority

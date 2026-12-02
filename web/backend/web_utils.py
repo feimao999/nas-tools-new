@@ -54,18 +54,11 @@ class WebUtils:
         获取最新版本号
         """
         try:
-            releases_update_only = Config().get_config("app").get("releases_update_only")
             version_res = RequestUtils(proxies=Config().get_proxies()).get_res(
                 "https://api.github.com/repos/feimao999/nas-tools-new/releases/latest")
-            commit_res = RequestUtils(proxies=Config().get_proxies()).get_res(
-                "https://api.github.com/repos/feimao999/nas-tools-new/commits/master")
-            if version_res and commit_res:
+            if version_res:
                 ver_json = version_res.json()
-                commit_json = commit_res.json()
-                if releases_update_only:
-                    version = f"{ver_json['tag_name']}"
-                else:
-                    version = f"{ver_json['tag_name']} {commit_json['sha'][:7]}"
+                version = f"{ver_json['tag_name']}"
                 url = ver_json["html_url"]
                 return version, url
         except Exception as e:
@@ -141,12 +134,10 @@ class WebUtils:
         if not keyword:
             return []
         mtype, key_word, season_num, episode_num, _, content = StringUtils.get_keyword_from_string(keyword)
-        if source == "tmdb":
-            use_douban_titles = False
-        elif source == "douban":
+        if source == "douban":
             use_douban_titles = True
         else:
-            use_douban_titles = Config().get_config("laboratory").get("use_douban_titles")
+            use_douban_titles = False
         if use_douban_titles:
             medias = DouBan().search_douban_medias(keyword=key_word,
                                                    mtype=mtype,

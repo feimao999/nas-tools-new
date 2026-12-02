@@ -28,7 +28,7 @@ class BuiltinIndexer(_IIndexClient):
 
     # 私有属性
     _client_config = {}
-    _show_more_sites = False
+    _show_more_sites = True
     progress = None
     sites = None
     dbhelper = None
@@ -48,7 +48,7 @@ class BuiltinIndexer(_IIndexClient):
         self.user = ProUser()
         self.chromehelper = ChromeHelper()
         self.systemconfig = SystemConfig()
-        self._show_more_sites = Config().get_config("laboratory").get('show_more_sites')
+        self._show_more_sites = True
 
     @classmethod
     def match(cls, ctype):

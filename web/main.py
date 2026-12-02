@@ -273,7 +273,7 @@ def web():
     PixDict = ModuleConf.TORRENT_SEARCH_PARAMS.get("pix")
     SiteFavicons = Sites().get_site_favicon()
     Indexers = Indexer().get_indexers()
-    SearchSource = "douban" if Config().get_config("laboratory").get("use_douban_titles") else "tmdb"
+    SearchSource = "tmdb"
     CustomScriptCfg = SystemConfig().get(SystemConfigKey.CustomScript)
     Menus = WebAction().get_user_menus().get("menus") or []
     Commands = WebAction().get_commands()
