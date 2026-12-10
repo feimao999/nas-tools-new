@@ -529,29 +529,9 @@ class ModuleConf(object):
                 "name": "订阅完成",
                 "fuc_name": "rss_finished"
             },
-            "site_signin": {
-                "name": "站点签到",
-                "fuc_name": "site_signin"
-            },
-            "site_message": {
-                "name": "站点消息",
-                "fuc_name": "site_message"
-            },
-            "brushtask_added": {
-                "name": "刷流下种",
-                "fuc_name": "brushtask_added"
-            },
-            "brushtask_remove": {
-                "name": "刷流删种",
-                "fuc_name": "brushtask_remove"
-            },
             "auto_remove_torrents": {
                 "name": "自动删种",
                 "fuc_name": "auto_remove_torrents"
-            },
-            "ptrefresh_date_message": {
-                "name": "数据统计",
-                "fuc_name": "ptrefresh_date_message"
             },
             "mediaserver_message": {
                 "name": "媒体服务",

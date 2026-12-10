@@ -1611,7 +1611,13 @@ class Media:
                         if begin_ep is not None:
                             meta_info.begin_episode = begin_ep
                             meta_info.part = part
-                        if end_ep is not None:
+                            if end_ep is not None and end_ep != begin_ep:
+                                meta_info.end_episode = end_ep
+                                meta_info.total_episodes = (end_ep - begin_ep) + 1 if end_ep > begin_ep else 1
+                            else:
+                                meta_info.end_episode = None
+                                meta_info.total_episodes = 1
+                        elif end_ep is not None:
                             meta_info.end_episode = end_ep
                     # 加入缓存
                     self.save_rename_cache(file_name, tmdb_info)
@@ -1668,6 +1674,11 @@ class Media:
                         mi.begin_season = new_s
                     mi.begin_episode = new_b_ep
                     mi.end_episode = new_e_ep
+                    if new_b_ep is not None:
+                        if new_e_ep is not None and new_e_ep > new_b_ep:
+                            mi.total_episodes = (new_e_ep - new_b_ep) + 1
+                        else:
+                            mi.total_episodes = 1
 
         # 按传入顺序返回
         for orig_fp in file_list:

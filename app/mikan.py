@@ -2278,7 +2278,11 @@ class MikanManager:
                     m_se_push = re.match(r"^S(\d+)E(\d+)", ep_key, re.I)
                     if m_se_push:
                         media_info.begin_season = int(m_se_push.group(1))
+                        media_info.end_season = None
+                        media_info.total_seasons = 1
                         media_info.begin_episode = int(m_se_push.group(2))
+                        media_info.end_episode = None
+                        media_info.total_episodes = 1
 
                 media_info.set_torrent_info(
                     size=item.get("size") or 0,
@@ -2405,7 +2409,11 @@ class MikanManager:
                 m_se = re.match(r"^S(\d+)E(\d+)", ep_key, re.I)
                 if m_se:
                     media_info.begin_season = int(m_se.group(1))
+                    media_info.end_season = None
+                    media_info.total_seasons = 1
                     media_info.begin_episode = int(m_se.group(2))
+                    media_info.end_episode = None
+                    media_info.total_episodes = 1
 
             media_info.set_torrent_info(
                 size=self._safe_nonneg_int(size, 0),

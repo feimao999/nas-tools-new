@@ -1,4 +1,5 @@
 import argparse
+import copy
 import os
 import random
 import re
@@ -891,6 +892,7 @@ class FileTransfer:
 
         # 电视剧可能有多集，如果在循环里发消息就太多了，要在外面发消息
         message_medias = {}
+        message_episodes = {}
         transferred_records = []
 
         # 处理识别后的每一个文件或单个文件夹
@@ -1205,12 +1207,27 @@ class FileTransfer:
                 else:
                     # 按季汇总
                     message_key = "%s-%s" % (media.get_title_string(), media.get_season_string())
+                    ep_list = media.get_episode_list()
+                    media_ep_count = len(ep_list) if ep_list else (
+                        media.total_episodes if isinstance(media.total_episodes, int) and media.total_episodes > 0 else 1
+                    )
                     if not message_medias.get(message_key):
-                        message_medias[message_key] = media
-                    # 汇总集数、大小
-                    if not message_medias[message_key].is_in_episode(media.get_episode_list()):
-                        message_medias[message_key].total_episodes += media.total_episodes
-                        message_medias[message_key].size += media.size
+                        summary_media = copy.copy(media)
+                        summary_media.total_episodes = media_ep_count
+                        message_medias[message_key] = summary_media
+                        message_episodes[message_key] = set(ep_list)
+                    else:
+                        # 汇总集数、大小（按已统计集号去重；无集号的特典/OVA按文件计入）
+                        seen_eps = message_episodes.setdefault(message_key, set())
+                        if ep_list:
+                            new_eps = [ep for ep in ep_list if ep not in seen_eps]
+                            if new_eps:
+                                seen_eps.update(new_eps)
+                                message_medias[message_key].total_episodes += len(new_eps)
+                                message_medias[message_key].size = (message_medias[message_key].size or 0) + (media.size or 0)
+                        else:
+                            message_medias[message_key].total_episodes += media_ep_count
+                            message_medias[message_key].size = (message_medias[message_key].size or 0) + (media.size or 0)
                 # 生成nfo及poster
                 if bluray_disk_dir and media.type == MediaType.MOVIE:
                     # 原盘文件的情况下 使用目录名称.nfo 生成

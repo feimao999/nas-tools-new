@@ -81,6 +81,7 @@ class MetaVideoV2(MetaBase):
                 and os.path.splitext(title)[0].isdigit() \
                 and len(os.path.splitext(title)[0]) < 5:
             self.begin_episode = int(os.path.splitext(title)[0])
+            self.total_episodes = 1
             self.type = MediaType.TV
             return
 
@@ -650,6 +651,7 @@ class MetaVideoV2(MetaBase):
                 and not self.video_encode:
             if self.begin_episode is None:
                 self.begin_episode = int(name)
+                self.total_episodes = 1
                 name = None
             elif self.is_in_episode(int(name)) and not self.begin_season:
                 name = None

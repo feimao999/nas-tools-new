@@ -62,6 +62,7 @@
           <div class="text-muted">
             <small>
                {% for swid in Attr.switchs %}
+                {% if swid in Switchs %}
                 <span class="badge
                   {% if "download" in swid %}
                   bg-blue-lt
@@ -83,6 +84,7 @@
                   bg-muted-lt
                   {% endif %}
                   me-1 mb-0">{{ Switchs[swid].name }}</span>
+                {% endif %}
               {% endfor %}
             </small>
           </div>

@@ -290,30 +290,46 @@ class MetaBase(object):
         if sea is None or sea == "" or sea == []:
             return
         if isinstance(sea, list):
-            if len(sea) == 1 and str(sea[0]).isdigit():
+            if len(sea) == 1 and str(sea[0]).strip().isdigit():
                 self.begin_season = int(sea[0])
                 self.end_season = None
-            elif len(sea) > 1 and str(sea[0]).isdigit() and str(sea[-1]).isdigit():
+                self.total_seasons = 1
+            elif len(sea) > 1 and str(sea[0]).strip().isdigit() and str(sea[-1]).strip().isdigit():
                 self.begin_season = int(sea[0])
-                self.end_season = int(sea[-1])
-        elif str(sea).isdigit():
+                end_sea = int(sea[-1])
+                if end_sea != self.begin_season:
+                    self.end_season = end_sea
+                    self.total_seasons = (self.end_season - self.begin_season) + 1 if self.end_season >= self.begin_season else len(sea)
+                else:
+                    self.end_season = None
+                    self.total_seasons = 1
+        elif str(sea).strip().isdigit():
             self.begin_season = int(sea)
             self.end_season = None
+            self.total_seasons = 1
 
     # 更新集
     def set_episode(self, ep):
         if ep is None or ep == "" or ep == []:
             return
         if isinstance(ep, list):
-            if len(ep) == 1 and str(ep[0]).isdigit():
+            if len(ep) == 1 and str(ep[0]).strip().isdigit():
                 self.begin_episode = int(ep[0])
                 self.end_episode = None
-            elif len(ep) > 1 and str(ep[0]).isdigit() and str(ep[-1]).isdigit():
+                self.total_episodes = 1
+            elif len(ep) > 1 and str(ep[0]).strip().isdigit() and str(ep[-1]).strip().isdigit():
                 self.begin_episode = int(ep[0])
-                self.end_episode = int(ep[-1])
-        elif str(ep).isdigit():
+                end_ep = int(ep[-1])
+                if end_ep != self.begin_episode:
+                    self.end_episode = end_ep
+                    self.total_episodes = (self.end_episode - self.begin_episode) + 1 if self.end_episode >= self.begin_episode else len(ep)
+                else:
+                    self.end_episode = None
+                    self.total_episodes = 1
+        elif str(ep).strip().isdigit():
             self.begin_episode = int(ep)
             self.end_episode = None
+            self.total_episodes = 1
 
     # 返回集字符串
     def get_episode_string(self):

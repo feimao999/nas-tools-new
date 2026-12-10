@@ -228,39 +228,41 @@ class Message(object):
         :return: 发送状态、错误信息
         """
         msg_title = f"{can_item.get_title_ep_string()} 开始下载"
-        msg_text = f"{can_item.get_star_string()}"
-        msg_text = f"{msg_text}\n来自：{in_from.value}"
+        msg_lines = []
+        star_str = can_item.get_star_string()
+        if star_str:
+            msg_lines.append(star_str)
+        msg_lines.append(f"来自：{in_from.value}")
         if download_setting_name:
-            msg_text = f"{msg_text}\n下载设置：{download_setting_name}"
+            msg_lines.append(f"下载设置：{download_setting_name}")
         if downloader_name:
-            msg_text = f"{msg_text}\n下载器：{downloader_name}"
+            msg_lines.append(f"下载器：{downloader_name}")
         if can_item.user_name:
-            msg_text = f"{msg_text}\n用户：{can_item.user_name}"
+            msg_lines.append(f"用户：{can_item.user_name}")
         if can_item.site:
             if in_from == SearchType.USERRSS:
-                msg_text = f"{msg_text}\n任务：{can_item.site}"
+                msg_lines.append(f"任务：{can_item.site}")
             else:
-                msg_text = f"{msg_text}\n站点：{can_item.site}"
-        if can_item.get_resource_type_string():
-            msg_text = f"{msg_text}\n质量：{can_item.get_resource_type_string()}"
+                msg_lines.append(f"站点：{can_item.site}")
+        res_type_str = (can_item.get_resource_type_string() or "").strip()
+        if res_type_str:
+            msg_lines.append(f"质量：{res_type_str}")
         if can_item.size:
             if str(can_item.size).isdigit():
                 size = StringUtils.str_filesize(can_item.size)
             else:
                 size = can_item.size
-            msg_text = f"{msg_text}\n大小：{size}"
+            msg_lines.append(f"大小：{size}")
         if can_item.org_string:
-            msg_text = f"{msg_text}\n种子：{can_item.org_string}"
+            msg_lines.append(f"种子：{can_item.org_string}")
         if can_item.seeders:
-            msg_text = f"{msg_text}\n做种数：{can_item.seeders}"
-        msg_text = f"{msg_text}\n促销：{can_item.get_volume_factor_string()}"
-        if can_item.hit_and_run:
-            msg_text = f"{msg_text}\nHit&Run：是"
+            msg_lines.append(f"做种数：{can_item.seeders}")
         if can_item.description:
             html_re = re.compile(r'<[^>]+>', re.S)
             description = html_re.sub('', can_item.description)
             can_item.description = re.sub(r'<[^>]+>', '', description)
-            msg_text = f"{msg_text}\n描述：{can_item.description}"
+            msg_lines.append(f"描述：{can_item.description}")
+        msg_text = "\n".join(msg_lines)
         # 插入消息中心
         self.messagecenter.insert_system_message(title=msg_title, content=msg_text)
         # 发送消息
@@ -291,8 +293,9 @@ class Message(object):
         if media_info.category:
             if category_flag:
                 msg_str = f"{msg_str}，类别：{media_info.category}"
-        if media_info.get_resource_type_string():
-            msg_str = f"{msg_str}，质量：{media_info.get_resource_type_string()}"
+        res_type_str = (media_info.get_resource_type_string() or "").strip()
+        if res_type_str:
+            msg_str = f"{msg_str}，质量：{res_type_str}"
         if StringUtils.is_string_and_not_empty(media_info.get_resource_team_string()):
             msg_str = f"{msg_str}，发布组/字幕组：{media_info.get_resource_team_string()}"
         msg_str = f"{msg_str}，大小：{StringUtils.str_filesize(media_info.size)}，来自：{in_from.value}"
@@ -316,21 +319,27 @@ class Message(object):
         发送转移电视剧/动漫的消息
         """
         for item_info in message_medias.values():
-            if item_info.total_episodes == 1:
+            ep_count = item_info.total_episodes if (
+                isinstance(item_info.total_episodes, int) and item_info.total_episodes > 0
+            ) else len(item_info.get_episode_list())
+            if ep_count == 1:
                 msg_title = f"{item_info.get_title_string()} {item_info.get_season_episode_string()} 已入库"
+            elif ep_count > 1:
+                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 共{ep_count}集 已入库"
             else:
-                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 共{item_info.total_episodes}集 已入库"
+                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 已入库"
             if item_info.vote_average:
                 msg_str = f"{item_info.get_vote_string()}，类型：{item_info.type.value}"
             else:
                 msg_str = f"类型：{item_info.type.value}"
             if item_info.category:
                 msg_str = f"{msg_str}，类别：{item_info.category}"
-            if StringUtils.is_string_and_not_empty(item_info.get_resource_type_string()):
-                msg_str = f"{msg_str}，质量：{item_info.get_resource_type_string()}"
+            res_type_str = (item_info.get_resource_type_string() or "").strip()
+            if res_type_str:
+                msg_str = f"{msg_str}，质量：{res_type_str}"
             if StringUtils.is_string_and_not_empty(item_info.get_resource_team_string()):
                 msg_str = f"{msg_str}，发布组/字幕组：{item_info.get_resource_team_string()}"
-            if item_info.total_episodes == 1:
+            if ep_count <= 1:
                 msg_str = f"{msg_str}，大小：{StringUtils.str_filesize(item_info.size)}，来自：{in_from.value}"
             else:
                 msg_str = f"{msg_str}，总大小：{StringUtils.str_filesize(item_info.size)}，来自：{in_from.value}"
@@ -406,10 +415,15 @@ class Message(object):
         发送转移电视剧/动漫的消息
         """
         for item_info in message_medias.values():
-            if item_info.total_episodes == 1:
+            ep_count = item_info.total_episodes if (
+                isinstance(item_info.total_episodes, int) and item_info.total_episodes > 0
+            ) else len(item_info.get_episode_list())
+            if ep_count == 1:
                 msg_title = f"{item_info.get_title_string()} {item_info.get_season_episode_string()} 已入库"
+            elif ep_count > 1:
+                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 共{ep_count}集 已入库"
             else:
-                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 共{item_info.total_episodes}集 已入库"
+                msg_title = f"{item_info.get_title_string()} {item_info.get_season_string()} 已入库"
 
             msg_str = ""
 
@@ -431,8 +445,9 @@ class Message(object):
                 msg_str = f"{StringUtils.str_filesize(item_info.size)}"
 
             # 获取质量，如：WEB-DL 1080p
-            if StringUtils.is_string_and_not_empty(item_info.get_resource_type_string()):
-                msg_str = f"{msg_str}，{item_info.get_resource_type_string()}"
+            res_type_str = (item_info.get_resource_type_string() or "").strip()
+            if res_type_str:
+                msg_str = f"{msg_str}，{res_type_str}"
 
             # 获取类型，如：动漫
             if item_info.category:
