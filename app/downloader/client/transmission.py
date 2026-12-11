@@ -40,8 +40,9 @@ class Transmission(_IDownloadClient):
         self._client_config = config
         self.init_config()
         self.connect()
-        # 设置未完成种子添加!part后缀
-        self.trc.set_session(rename_partial_files=True)
+        if self.trc:
+            # 设置未完成种子添加!part后缀
+            self.trc.set_session(rename_partial_files=True)
 
     def init_config(self):
         if self._client_config:
@@ -79,6 +80,9 @@ class Transmission(_IDownloadClient):
         except Exception as err:
             log.error(f"【{self.client_name}】{self.name} 连接出错：{str(err)}")
             return None
+
+    def is_connected(self):
+        return self.trc is not None
 
     def get_status(self):
         return True if self.trc else False

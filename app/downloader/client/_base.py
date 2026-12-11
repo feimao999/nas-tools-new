@@ -34,6 +34,12 @@ class _IDownloadClient(metaclass=ABCMeta):
         """
         pass
 
+    def is_connected(self):
+        """
+        判断客户端是否已完成连接初始化（轻量检查，不发网络请求）
+        """
+        return True
+
     @abstractmethod
     def get_status(self):
         """

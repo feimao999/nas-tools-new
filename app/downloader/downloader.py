@@ -1,4 +1,5 @@
 import os
+import time
 from threading import Lock
 from enum import Enum
 import json
@@ -28,8 +29,12 @@ client_lock = Lock()
 
 @singleton
 class Downloader:
+    # 下载器连接失败后的重连冷却时间（秒）：15分钟
+    _CLIENT_RECONNECT_COOLDOWN = 15 * 60
     # 客户端实例
     clients = {}
+    # 客户端连接失败后的下次允许重试时间戳（time.monotonic）
+    _client_retry_after = {}
 
     _downloader_schema = []
     _download_order = None
@@ -68,8 +73,10 @@ class Downloader:
         self.systemconfig = SystemConfig()
         self.eventmanager = EventManager()
         self.sitesubtitle = SiteSubtitle()
-        # 清空已存在下载器实例
-        self.clients = {}
+        # 清空已存在下载器实例及重连冷却状态
+        with client_lock:
+            self.clients = {}
+            self._client_retry_after = {}
         # 下载器配置，生成实例
         self._downloader_confs = {}
         self._monitor_downloader_ids = []
@@ -198,9 +205,18 @@ class Downloader:
         """
         获取下载器的类型
         """
-        if not downloader_id:
-            return self.default_client.get_type()
-        return self.__get_client(downloader_id).get_type()
+        client = self.default_client if not downloader_id else self.__get_client(downloader_id)
+        if client:
+            return client.get_type()
+        did = downloader_id or self.default_downloader_id
+        downloader_conf = self.get_downloader_conf(did)
+        if downloader_conf:
+            ctype = downloader_conf.get("type")
+            for downloader_schema in self._downloader_schema:
+                if downloader_schema.match(ctype):
+                    return downloader_schema.client_type
+            return self.__get_client_type(ctype)
+        return None
 
     @property
     def default_client(self):
@@ -246,13 +262,33 @@ class Downloader:
             log.info(f"【Downloader】下载器 {downloader_conf.get('name')} 未启用")
             return None
         ctype = downloader_conf.get("type")
-        config = downloader_conf.get("config")
+        config = dict(downloader_conf.get("config") or {})
         config["download_dir"] = downloader_conf.get("download_dir")
         config["name"] = downloader_conf.get("name")
+        did_key = str(did)
         with client_lock:
-            if not self.clients.get(str(did)):
-                self.clients[str(did)] = self.__build_class(ctype, config)
-            return self.clients.get(str(did))
+            client = self.clients.get(did_key)
+            if client and client.is_connected():
+                return client
+            # 清理异常/未连接的旧实例
+            if client:
+                self.clients.pop(did_key, None)
+            # 冷却期内直接跳过，避免短时间并发任务反复尝试重连
+            now = time.monotonic()
+            retry_after = self._client_retry_after.get(did_key, 0)
+            if now < retry_after:
+                remain = int(retry_after - now)
+                log.debug(f"【Downloader】下载器 {config['name']} 连接失败冷却中，约 {remain} 秒后再次尝试重连")
+                return None
+            client = self.__build_class(ctype, config)
+            if client and client.is_connected():
+                self.clients[did_key] = client
+                self._client_retry_after.pop(did_key, None)
+                return client
+            # 连接失败不缓存实例，记录下次允许重连时间
+            self._client_retry_after[did_key] = time.monotonic() + self._CLIENT_RECONNECT_COOLDOWN
+            log.warn(f"【Downloader】下载器 {config['name']} 连接失败，将在 {self._CLIENT_RECONNECT_COOLDOWN // 60} 分钟后再次尝试重连")
+            return None
 
     def download(self,
                  media_info,
@@ -375,12 +411,14 @@ class Downloader:
         if not downloader_id:
             downloader_id = download_attr.get("downloader")
         downloader_conf = self.get_downloader_conf(downloader_id)
-        downloader = self.__get_client(downloader_id)
-
-        if not downloader or not downloader_conf:
+        if not downloader_conf or not downloader_conf.get("enabled"):
             __download_fail("请检查下载设置所选下载器是否有效且启用")
             return None, None, f"下载设置 {download_setting_name} 所选下载器失效"
         downloader_name = downloader_conf.get("name")
+        downloader = self.__get_client(downloader_id)
+        if not downloader:
+            __download_fail(f"无法连接到下载器 {downloader_name}，请检查下载器是否已启动")
+            return downloader_id, None, f"无法连接到下载器 {downloader_name}，请检查下载器是否已启动"
 
         # 开始添加下载
         try:
@@ -1378,7 +1416,11 @@ class Downloader:
         # 测试状态
         download_client = self.__build_class(ctype=dtype, conf=config)
         state = download_client.get_status() if download_client else False
-        if not state:
+        if state:
+            # 手动测试通过时立即清除重连冷却，便于立刻恢复连接
+            with client_lock:
+                self._client_retry_after.clear()
+        else:
             log.error(f"【Downloader】下载器连接测试失败")
         return state
 

@@ -83,10 +83,14 @@ class Qbittorrent(_IDownloadClient):
                 self.ver = qbt.app_version()
             except qbittorrentapi.LoginFailed as e:
                 log.error(f"【{self.client_name}】{self.name} 登录出错：{str(e)}")
+                return None
             return qbt
         except Exception as err:
             log.error(f"【{self.client_name}】{self.name} 连接出错：{str(err)}")
             return None
+
+    def is_connected(self):
+        return self.qbc is not None
 
     def get_status(self):
         if not self.qbc:
