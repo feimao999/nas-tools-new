@@ -199,13 +199,20 @@
       <div class="modal-body">
         <form class="dropzone" id="back_file" action="/upload">
           <div class="fallback">
-            <input name="file" type="file" accept="*.zip" />
+            <input name="file" type="file" accept=".zip" />
           </div>
           <div class="dz-message">
             <h3 class="dropzone-msg-title">上传备份文件</h3>
-            <span class="dropzone-msg-desc">点击或者拖动备份文件到此处</span>
+            <span class="dropzone-msg-desc">点击或者拖动备份文件到此处（恢复前会自动留存当前配置备份）</span>
           </div>
         </form>
+        <div class="mt-3">
+          <label class="form-check form-switch">
+            <input id="backup_full_switch" class="form-check-input" type="checkbox">
+            <span class="form-check-label">同时备份下载/转移等历史记录（完整备份）</span>
+          </label>
+          <div class="form-hint">不勾选也会完整保留下载器、通知、AI 及 Mikan 订阅等所有配置且体积更小；勾选后额外保留下载与入库历史。</div>
+        </div>
       </div>
       <div class="modal-footer">
         <button id="backup_btn" class="btn btn-primary">备份当前配置</button>
@@ -365,23 +372,34 @@
 
   // 备份
   $("#backup_btn").unbind("click").click(function () {
-    $(this).text("备份中...").attr("disabled", true);
-    ajax_backup(function () {
-      $(this).attr("disabled", false).text("备份当前配置");
-    });
+    const $btn = $(this);
+    const fullBackup = $("#backup_full_switch").is(":checked");
+    $btn.text("备份中...").attr("disabled", true);
+    ajax_backup(function (ok, info) {
+      $btn.attr("disabled", false).text("备份当前配置");
+      if (ok) {
+        $("#modal-backup").modal('hide');
+        show_success_modal(`备份成功（${info}），已开始下载到浏览器，同时在 /config/backup_file/ 保留了副本！`);
+      } else {
+        show_fail_modal(`创建备份失败：${info || "请检查系统日志"}`);
+      }
+    }, { full_backup: fullBackup });
   });
 
   // 恢复备份
   $("#restore_btn").unbind("click").click(function () {
     if (!backup_dropzone || !backup_dropzone.files || !backup_dropzone.files[0]) {
+      show_fail_modal("请先上传需要恢复的 .zip 备份文件！");
       return;
     }
-    $(this).text("恢复中...").attr("disabled", true);
+    const $btn = $(this);
+    $btn.text("恢复中...").attr("disabled", true);
     ajax_post("restory_backup", { file_name: backup_dropzone.files[backup_dropzone.files.length - 1].name }, function (ret) {
-      $(this).attr("disabled", false).text("恢复配置");
+      $btn.attr("disabled", false).text("恢复配置");
       $("#modal-backup").modal('hide');
       if (ret.code === 0) {
-        show_success_modal("备份恢复成功，请重启系统生效！");
+        backup_dropzone.removeAllFiles(true);
+        show_success_modal(ret.msg || "备份恢复成功，请重启系统生效！");
       } else {
         show_fail_modal(`备份恢复失败：${ret.msg}`, function() {
           $("#modal-backup").modal('show');

@@ -9,6 +9,7 @@ import shutil
 import signal
 import sqlite3
 import time
+import zipfile
 from math import floor
 from pathlib import Path
 from urllib.parse import unquote
@@ -2645,24 +2646,77 @@ class WebAction:
     @staticmethod
     def __restory_backup(data):
         """
-        解压恢复备份文件
+        校验并解压恢复备份文件
         """
         filename = data.get("file_name")
-        if filename:
-            config_path = Config().get_config_path()
-            temp_path = Config().get_temp_path()
-            file_path = os.path.join(temp_path, filename)
-            try:
-                shutil.unpack_archive(file_path, config_path, format='zip')
-                return {"code": 0, "msg": ""}
-            except Exception as e:
-                ExceptionUtils.exception_traceback(e)
-                return {"code": 1, "msg": str(e)}
-            finally:
-                if os.path.exists(file_path):
-                    os.remove(file_path)
+        if not filename:
+            return {"code": 1, "msg": "文件不存在"}
+        safe_name = os.path.basename(str(filename))
+        config_path = Path(Config().get_config_path()).resolve()
+        temp_path = Path(Config().get_temp_path()).resolve()
+        file_path = temp_path / safe_name
+        if not file_path.exists():
+            return {"code": 1, "msg": "上传的备份文件不存在，请重新上传"}
+        try:
+            if not zipfile.is_zipfile(str(file_path)):
+                return {"code": 1, "msg": "上传的文件不是有效的 ZIP 压缩包"}
 
-        return {"code": 1, "msg": "文件不存在"}
+            with zipfile.ZipFile(str(file_path), 'r') as zf:
+                members = [m for m in zf.infolist() if m.filename]
+                if not members:
+                    return {"code": 1, "msg": "备份压缩包为空"}
+
+                # 校验所有压缩包路径，防止目录穿越（Zip Slip）
+                root_files = set()
+                for info in members:
+                    member_path = Path(info.filename)
+                    if member_path.is_absolute() or ".." in member_path.parts:
+                        return {"code": 1, "msg": "备份包包含非法路径，已拒绝恢复"}
+                    target_path = (config_path / member_path).resolve()
+                    try:
+                        target_path.relative_to(config_path)
+                    except ValueError:
+                        return {"code": 1, "msg": "备份包包含越界路径，已拒绝恢复"}
+                    if not info.is_dir() and len(member_path.parts) == 1:
+                        root_files.add(member_path.name)
+
+                # 校验是否为合法的 nastool 备份包（至少包含 config.yaml 或 user.db）
+                if not ({"config.yaml", "user.db"} & root_files):
+                    return {
+                        "code": 1,
+                        "msg": "压缩包内未找到有效的配置文件（缺少 config.yaml 或 user.db），请确认上传的是 nastool 备份文件"
+                    }
+
+                # 恢复前自动留存一份当前配置快照，防止误操作
+                snapshot_tip = ""
+                if (config_path / "config.yaml").exists() or (config_path / "user.db").exists():
+                    snapshot_zip = WebAction.backup(full_backup=True)
+                    if snapshot_zip:
+                        snapshot_tip = f"（已自动留存恢复前备份：{os.path.basename(snapshot_zip)}）"
+
+                # 逐个安全解压到配置目录
+                for info in members:
+                    member_path = Path(info.filename)
+                    target_path = (config_path / member_path).resolve()
+                    if info.is_dir():
+                        target_path.mkdir(parents=True, exist_ok=True)
+                    else:
+                        target_path.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(info, 'r') as src, open(target_path, 'wb') as dst:
+                            shutil.copyfileobj(src, dst)
+
+            return {"code": 0, "msg": f"备份恢复成功{snapshot_tip}，请重启系统生效！"}
+        except zipfile.BadZipFile:
+            return {"code": 1, "msg": "备份压缩包已损坏，无法解压"}
+        except Exception as e:
+            ExceptionUtils.exception_traceback(e)
+            return {"code": 1, "msg": str(e)}
+        finally:
+            if file_path.exists():
+                try:
+                    os.remove(str(file_path))
+                except Exception:
+                    pass
 
     @staticmethod
     def __get_resume(data):
@@ -5339,53 +5393,101 @@ class WebAction:
     @staticmethod
     def backup(full_backup=False, bk_path=None):
         """
-        @param full_backup  是否完整备份
+        @param full_backup  是否完整备份（True 保留下载/转移等历史表；False 仅保留配置与订阅数据）
         @param bk_path     自定义备份路径
         """
+        backup_path = None
         try:
-            # 创建备份文件夹
+            # 创建唯一时间戳备份文件夹（避免同一秒内连续备份重名冲突）
             config_path = Path(Config().get_config_path())
-            backup_file = f"bk_{time.strftime('%Y%m%d%H%M%S')}"
-            if bk_path:
-                backup_path = Path(bk_path) / backup_file
-            else:
-                backup_path = config_path / "backup_file" / backup_file
-            backup_path.mkdir(parents=True)
-            # 把现有的相关文件进行copy备份
-            shutil.copy(f'{config_path}/config.yaml', backup_path)
-            shutil.copy(f'{config_path}/default-category.yaml', backup_path)
-            shutil.copy(f'{config_path}/user.db', backup_path)
+            base_dir = Path(bk_path) if bk_path else (config_path / "backup_file")
+            base_dir.mkdir(parents=True, exist_ok=True)
 
-            # 完整备份不删除表
-            if not full_backup:
-                conn = sqlite3.connect(f'{backup_path}/user.db')
-                cursor = conn.cursor()
-                # 执行操作删除不需要备份的表
-                table_list = [
-                    'SEARCH_RESULT_INFO',
-                    'RSS_TORRENTS',
-                    'DOUBAN_MEDIAS',
-                    'TRANSFER_HISTORY',
-                    'TRANSFER_UNKNOWN',
-                    'TRANSFER_BLACKLIST',
-                    'SYNC_HISTORY',
-                    'DOWNLOAD_HISTORY',
-                    'alembic_version'
-                ]
-                for table in table_list:
-                    cursor.execute(f"""DROP TABLE IF EXISTS {table};""")
-                conn.commit()
-                cursor.close()
-                conn.close()
-            zip_file = str(backup_path) + '.zip'
-            if os.path.exists(zip_file):
-                zip_file = str(backup_path) + '.zip'
+            base_name = f"bk_{time.strftime('%Y%m%d%H%M%S')}"
+            backup_path = base_dir / base_name
+            zip_file = str(backup_path) + ".zip"
+            suffix = 1
+            while backup_path.exists() or os.path.exists(zip_file):
+                backup_path = base_dir / f"{base_name}_{suffix}"
+                zip_file = str(backup_path) + ".zip"
+                suffix += 1
+            backup_path.mkdir(parents=True, exist_ok=True)
+
+            copied_any = False
+            copied_names = set()
+
+            # 1. 备份主配置和配置目录下的所有自定义分类 YAML 文件（缺省文件自动跳过不报错）
+            for item in config_path.iterdir():
+                if item.is_file() and item.suffix.lower() in (".yaml", ".yml"):
+                    shutil.copy2(str(item), str(backup_path / item.name))
+                    copied_names.add(item.name)
+                    copied_any = True
+
+            # 兜底：若当前生效的自定义二级分类文件不在上述后缀范围内，也一并带上
+            try:
+                cat_path = Config().category_path
+                if cat_path:
+                    cat_file = Path(cat_path)
+                    if cat_file.is_file() and cat_file.name not in copied_names:
+                        shutil.copy2(str(cat_file), str(backup_path / cat_file.name))
+                        copied_names.add(cat_file.name)
+                        copied_any = True
+            except Exception:
+                pass
+
+            # 2. 使用 SQLite 官方在线热备份 API 安全导出 user.db，避免运行中直接复制损坏数据库
+            src_db = config_path / "user.db"
+            dst_db = backup_path / "user.db"
+            if src_db.is_file():
+                src_conn = sqlite3.connect(str(src_db), timeout=30)
+                try:
+                    dst_conn = sqlite3.connect(str(dst_db))
+                    try:
+                        src_conn.backup(dst_conn)
+                    finally:
+                        dst_conn.close()
+                finally:
+                    src_conn.close()
+                copied_any = True
+
+            if not copied_any:
+                return None
+
+            # 非完整备份时，仅清理历史/缓存大表，保留系统配置、下载器、通知及 Mikan 订阅等核心数据
+            if not full_backup and dst_db.is_file():
+                conn = sqlite3.connect(str(dst_db))
+                try:
+                    cursor = conn.cursor()
+                    table_list = [
+                        'SEARCH_RESULT_INFO',
+                        'RSS_TORRENTS',
+                        'DOUBAN_MEDIAS',
+                        'TRANSFER_HISTORY',
+                        'TRANSFER_UNKNOWN',
+                        'TRANSFER_BLACKLIST',
+                        'SYNC_HISTORY',
+                        'DOWNLOAD_HISTORY',
+                        'alembic_version'
+                    ]
+                    for table in table_list:
+                        cursor.execute(f"""DROP TABLE IF EXISTS {table};""")
+                    conn.commit()
+                    cursor.execute("VACUUM;")
+                    cursor.close()
+                finally:
+                    conn.close()
+
             shutil.make_archive(str(backup_path), 'zip', str(backup_path))
-            shutil.rmtree(str(backup_path))
             return zip_file
         except Exception as e:
             ExceptionUtils.exception_traceback(e)
             return None
+        finally:
+            if backup_path and backup_path.exists():
+                try:
+                    shutil.rmtree(str(backup_path))
+                except Exception:
+                    pass
 
     @staticmethod
     def get_system_processes():

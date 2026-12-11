@@ -65,36 +65,36 @@ function ajax_post(cmd, params, handler, aync = true, show_progress = true) {
 }
 
 // 备份文件下载
-function ajax_backup(handler) {
-  const downloadURL = "/backup";
-  let xhr = new XMLHttpRequest()
+function ajax_backup(handler, options) {
+  const fullBackup = options && options.full_backup ? "1" : "0";
+  const downloadURL = `/backup?full_backup=${fullBackup}`;
+  let xhr = new XMLHttpRequest();
   xhr.open('POST', downloadURL, true);
   xhr.responseType = 'arraybuffer';
   xhr.onload = function () {
     if (this.status === 200) {
-      let type = xhr.getResponseHeader('Content-Type')
-      let fileName = xhr.getResponseHeader('Content-Disposition')
-          .split(';')[1]
-          .split('=')[1]
-          .replace(/\"/g, '')
+      let type = xhr.getResponseHeader('Content-Type') || 'application/zip';
+      let disposition = xhr.getResponseHeader('Content-Disposition') || '';
+      let fileName = 'nastool_backup.zip';
+      let match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^;"'\n]+)["']?/i);
+      if (match && match[1]) {
+        try {
+          fileName = decodeURIComponent(match[1].trim());
+        } catch (e) {
+          fileName = match[1].trim();
+        }
+      }
 
-      let blob = new Blob([this.response], {type: type})
+      let blob = new Blob([this.response], {type: type});
       if (typeof window.navigator.msSaveBlob !== 'undefined') {
-        /*
-         * IE workaround for "HTML7007: One or more blob URLs were revoked by closing
-         * the blob for which they were created. These URLs will no longer resolve as
-         * the data backing the URL has been freed."
-         */
         window.navigator.msSaveBlob(blob, fileName);
       } else {
         let URL = window.URL || window.webkitURL;
         let objectUrl = URL.createObjectURL(blob);
-        // console.log(objectUrl);
         if (fileName) {
           const a = document.createElement('a');
-          // safari doesn't support this yet
           if (typeof a.download === 'undefined') {
-            window.location = objectUrl
+            window.location = objectUrl;
           } else {
             a.href = objectUrl;
             a.download = fileName;
@@ -105,10 +105,30 @@ function ajax_backup(handler) {
         } else {
           window.location = objectUrl;
         }
+        setTimeout(function () {
+          URL.revokeObjectURL(objectUrl);
+        }, 1000);
+      }
+      if (handler) {
+        handler(true, fileName);
+      }
+    } else {
+      let errMsg = `HTTP ${this.status}`;
+      try {
+        const text = new TextDecoder('utf-8').decode(this.response || new ArrayBuffer(0)).trim();
+        if (text) {
+          errMsg = text;
+        }
+      } catch (e) {
+      }
+      if (handler) {
+        handler(false, errMsg);
       }
     }
+  };
+  xhr.onerror = function () {
     if (handler) {
-      handler();
+      handler(false, "网络请求失败");
     }
   };
   xhr.send();

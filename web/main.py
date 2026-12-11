@@ -1860,10 +1860,16 @@ def backup():
     备份用户设置文件
     :return: 备份文件.zip_file
     """
-    zip_file = WebAction().backup()
+    raw_full = request.args.get("full_backup")
+    if raw_full is None:
+        raw_full = request.form.get("full_backup")
+    if raw_full is None and request.is_json:
+        raw_full = (request.get_json(silent=True) or {}).get("full_backup")
+    full_backup = str(raw_full).lower() in ("1", "true", "yes", "on")
+    zip_file = WebAction().backup(full_backup=full_backup)
     if not zip_file:
         return make_response("创建备份失败", 400)
-    return send_file(zip_file)
+    return send_file(zip_file, as_attachment=True, download_name=os.path.basename(zip_file))
 
 
 # 上传文件到服务器
