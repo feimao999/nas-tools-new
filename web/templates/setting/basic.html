@@ -779,6 +779,124 @@
         </div>
       </div>
       <div class="col-md-12">
+        <div class="card" id="authentik">
+          <div class="card-header">
+            <h3 class="card-title"><strong>Authentik 登录 (OIDC)</strong></h3>
+            <div class="card-actions">
+              {% if AuthentikBinding and AuthentikBinding.sub %}
+                <span class="badge bg-green-lt">已绑定：{{ AuthentikBinding.username or AuthentikBinding.email or AuthentikBinding.sub }}</span>
+              {% else %}
+                <span class="badge bg-secondary-lt">未绑定</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="row">
+              <div class="col-12 col-lg-6">
+                <div class="mb-3">
+                  <label class="form-label">Issuer / Discovery 地址
+                    <span class="form-help"
+                          title="在 Authentik → 应用程序 → 提供程序中复制“OpenID 配置发布者(Issuer)”地址，例如 https://auth.example.com/application/o/nastool/"
+                          data-bs-toggle="tooltip">?</span>
+                  </label>
+                  <input type="text" value="{{ AuthentikConf.issuer or '' }}" class="form-control"
+                         id="authentik.issuer" placeholder="https://auth.example.com/application/o/nastool/" autocomplete="off">
+                </div>
+              </div>
+              <div class="col-12 col-lg-3">
+                <div class="mb-3">
+                  <label class="form-label">Client ID</label>
+                  <input type="text" value="{{ AuthentikConf.client_id or '' }}" class="form-control"
+                         id="authentik.client_id" placeholder="Authentik Client ID" autocomplete="off">
+                </div>
+              </div>
+              <div class="col-12 col-lg-3">
+                <div class="mb-3">
+                  <label class="form-label">Client Secret</label>
+                  <input type="password" value="{{ AuthentikConf.client_secret or '' }}" class="form-control"
+                         id="authentik.client_secret" placeholder="Authentik Client Secret" autocomplete="off">
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="col-12 col-lg-4">
+                <div class="mb-3">
+                  <label class="form-label">登录按钮文字</label>
+                  <input type="text" value="{{ AuthentikConf.button_text or '使用 Authentik 登录' }}" class="form-control"
+                         id="authentik.button_text" placeholder="使用 Authentik 登录" autocomplete="off">
+                </div>
+              </div>
+              <div class="col-12 col-lg-8">
+                <div class="mb-3">
+                  <label class="form-label">回调地址（Redirect URI）
+                    <span class="form-help"
+                          title="请将此地址填入 Authentik 提供程序的“重定向 URI / Origin”中。如果同时使用内网和外网域名访问 NAStool，请把两边的回调地址都添加到 Authentik 后台。"
+                          data-bs-toggle="tooltip">?</span>
+                  </label>
+                  <div class="input-group">
+                    <div class="form-control text-truncate bg-light" data-authentik-callback>{{ AuthentikCallbackUrl }}</div>
+                    <button type="button" class="btn btn-outline-secondary" onclick="copy_authentik_callback()">复制</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="row align-items-center">
+              <div class="col-12 col-lg-4">
+                <div class="mb-3 mb-lg-0">
+                  <label class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="authentik.enable"
+                           {% if AuthentikConf.enable %}checked{% endif %}>
+                    <span class="form-check-label">启用 Authentik 登录</span>
+                  </label>
+                </div>
+              </div>
+              <div class="col-12 col-lg-8">
+                <div class="text-muted small">
+                  {% if AuthentikBinding and AuthentikBinding.sub %}
+                    当前绑定账号：<strong>{{ AuthentikBinding.username or '-' }}</strong>
+                    {% if AuthentikBinding.email %}（{{ AuthentikBinding.email }}）{% endif %}
+                    {% if AuthentikBinding.bound_at %} · 绑定于 {{ AuthentikBinding.bound_at }}{% endif %}
+                  {% else %}
+                    单管理员模式：仅已绑定的 Authentik 账号允许登录。请先填写上方参数并点击「绑定 Authentik」。
+                  {% endif %}
+                  <br>
+                  {% if AuthentikDisableLocal %}
+                    <span class="text-warning">Docker 环境变量 <code>NASTOOL_DISABLE_LOCAL_LOGIN=true</code> 已生效，本地密码登录已禁用。</span>
+                  {% else %}
+                    本地账号密码登录当前可用；如需禁用本地登录，请在 <code>docker-compose.yml</code> 设置 <code>NASTOOL_DISABLE_LOCAL_LOGIN=true</code> 并重启容器。
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="card-footer">
+            <div class="row align-items-center">
+              <div class="col-auto">
+                <div class="btn-list">
+                  <button type="button" id="authentik_test_btn" onclick="test_authentik()" class="btn">
+                    测试连接
+                  </button>
+                  <button type="button" id="authentik_bind_btn" onclick="bind_authentik()" class="btn btn-outline-primary">
+                    {% if AuthentikBinding and AuthentikBinding.sub %}重新绑定 Authentik{% else %}绑定 Authentik{% endif %}
+                  </button>
+                  {% if AuthentikBinding and AuthentikBinding.sub %}
+                    <button type="button" id="authentik_unbind_btn" onclick="unbind_authentik()" class="btn btn-outline-danger">
+                      解绑
+                    </button>
+                  {% endif %}
+                </div>
+              </div>
+              <div class="col"></div>
+              <div class="col-auto">
+                <a id="authentik_btn" href="javascript:save_basic_config('authentik')" class="btn btn-primary">
+                  保存
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-12">
         <div class="card" id="laboratory">
           <div class="card-header">
             <h3 class="card-title"><strong>实验室</strong></h3>
@@ -1549,5 +1667,96 @@
     fontFamily: "Consolas, Monaco, monospace",
     fontSize: "10pt"
   });
+
+  // Authentik 回调地址复制
+  function copy_authentik_callback() {
+    const text = $("[data-authentik-callback]").text().trim();
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        show_success_modal("已复制回调地址：" + text);
+      }).catch(function () {
+        show_warning_modal("请手动复制回调地址：" + text);
+      });
+    } else {
+      const tempInput = document.createElement("input");
+      tempInput.value = text;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      try {
+        document.execCommand("copy");
+        show_success_modal("已复制回调地址：" + text);
+      } catch (e) {
+        show_warning_modal("请手动复制回调地址：" + text);
+      }
+      document.body.removeChild(tempInput);
+    }
+  }
+
+  // 测试 Authentik 连通性
+  function test_authentik() {
+    const params = input_select_GetVal("authentik");
+    const $btn = $("#authentik_test_btn");
+    $btn.text("测试中...").attr("disabled", true);
+    ajax_post("authentik_test", params, function (ret) {
+      $btn.text("测试连接").attr("disabled", false);
+      if (ret && ret.code === 0) {
+        show_success_modal(ret.msg || "连接成功");
+      } else {
+        show_fail_modal((ret && ret.msg) ? ret.msg : "连接失败");
+      }
+    }, true, false);
+  }
+
+  // 保存配置并跳转绑定 Authentik
+  function bind_authentik() {
+    const params = input_select_GetVal("authentik");
+    if (!params["authentik.issuer"] || !params["authentik.issuer"].trim()) {
+      show_warning_modal("请先填写 Authentik Issuer / Discovery 地址");
+      return;
+    }
+    if (!params["authentik.client_id"] || !params["authentik.client_id"].trim()) {
+      show_warning_modal("请先填写 Client ID");
+      return;
+    }
+    const $btn = $("#authentik_bind_btn");
+    $btn.text("保存并跳转...").attr("disabled", true);
+    ajax_post("update_config", params, function (ret) {
+      if (ret && ret.code === 0) {
+        window.top.location.href = "/auth/authentik/bind";
+      } else {
+        $btn.text("绑定 Authentik").attr("disabled", false);
+        show_fail_modal((ret && ret.msg) ? ret.msg : "保存 Authentik 配置失败");
+      }
+    });
+  }
+
+  // 解除 Authentik 绑定
+  function unbind_authentik() {
+    const disableLocal = {{ 'true' if AuthentikDisableLocal else 'false' }};
+    const msg = disableLocal
+      ? "当前已通过环境变量禁用本地密码登录！解绑后需立即重新绑定或恢复环境变量，确定要解除 Authentik 绑定吗？"
+      : "确定要解除当前账号与 Authentik 的绑定吗？";
+    show_ask_modal(msg, function () {
+      hide_ask_modal();
+      ajax_post("authentik_unbind", {}, function (ret) {
+        if (ret && ret.code === 0) {
+          window_history_refresh();
+        } else {
+          show_fail_modal((ret && ret.msg) ? ret.msg : "解绑失败");
+        }
+      });
+    });
+  }
+
+  // 绑定跳转回来后的结果提示
+  const authentikNotice = {{ (AuthentikNotice or {})|tojson }};
+  if (authentikNotice && authentikNotice.msg) {
+    if (authentikNotice.ok) {
+      show_success_modal(authentikNotice.msg);
+    } else {
+      show_fail_modal(authentikNotice.msg);
+    }
+  }
 
 </script>

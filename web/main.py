@@ -49,6 +49,7 @@ from config import PT_TRANSFER_INTERVAL, Config, TMDB_API_DOMAINS
 from web.action import WebAction
 from web.apiv1 import apiv1_bp
 from web.backend.WXBizMsgCrypt3 import WXBizMsgCrypt
+from web.backend import authentik as AuthentikAuth
 from web.backend.pro_user import ProUser
 from web.backend.wallpaper import get_login_wallpaper
 from web.backend.web_utils import WebUtils
@@ -142,6 +143,10 @@ def action_login_check(func):
 
 
 # 主页面
+def _get_authentik_callback_url():
+    return request.url_root.rstrip("/") + "/auth/authentik/callback"
+
+
 @App.route('/', methods=['GET', 'POST'])
 def login():
     def redirect_to_navigation():
@@ -163,12 +168,16 @@ def login():
         跳转到登录页面
         """
         image_code, img_title, img_link = get_login_wallpaper()
+        authentik_cfg = AuthentikAuth.get_authentik_config()
         return render_template('login.html',
                                GoPage=GoPage,
                                image_code=image_code,
                                img_title=img_title,
                                img_link=img_link,
-                               err_msg=errmsg)
+                               err_msg=errmsg,
+                               authentik_enabled=AuthentikAuth.is_authentik_enabled(authentik_cfg),
+                               authentik_button_text=authentik_cfg.get("button_text"),
+                               disable_local_login=AuthentikAuth.is_local_login_disabled())
 
     log.info("from: %s" % request.access_route)
     proxy_ip = request.environ.get('werkzeug.proxy_fix.orig', {}).get('REMOTE_ADDR') or request.remote_addr
@@ -222,21 +231,24 @@ def login():
         GoPage = request.args.get("next") or ""
         if GoPage.startswith('/'):
             GoPage = GoPage[1:]
+        authentik_err = session.pop("authentik_login_err", "")
         if current_user.is_authenticated:
             userid = current_user.id
             username = current_user.username
             if userid is None or username is None:
-                return redirect_to_login()
+                return redirect_to_login(authentik_err)
             else:
                 # 登录成功
                 return redirect_to_navigation()
         else:
-            return redirect_to_login()
+            return redirect_to_login(authentik_err)
 
     else:
         GoPage = request.form.get('next') or ""
         if GoPage.startswith('/'):
             GoPage = GoPage[1:]
+        if AuthentikAuth.is_local_login_disabled():
+            return redirect_to_login('已通过环境变量禁用本地账号密码登录，请使用 Authentik 登录')
         username = request.form.get('username')
         password = request.form.get('password')
         remember = request.form.get('remember')
@@ -254,6 +266,112 @@ def login():
             return redirect_to_navigation()
         else:
             return redirect_to_login('用户名或密码错误')
+
+
+@App.route('/auth/authentik/login', methods=['GET'])
+def authentik_login():
+    """
+    发起 Authentik OIDC 登录
+    """
+    next_page = (request.args.get("next") or "").lstrip("/")
+    if not AuthentikAuth.is_authentik_enabled():
+        session["authentik_login_err"] = "尚未启用或未配置好 Authentik 登录"
+        return redirect('/')
+    auth_url, session_payload, err = AuthentikAuth.build_authorize_url(
+        callback_url=_get_authentik_callback_url(),
+        mode="login",
+        next_page=next_page,
+    )
+    if err or not auth_url:
+        session["authentik_login_err"] = err or "生成 Authentik 授权地址失败"
+        return redirect('/')
+    session["authentik_oidc"] = session_payload
+    return redirect(auth_url)
+
+
+@App.route('/auth/authentik/bind', methods=['GET'])
+@login_required
+def authentik_bind():
+    """
+    发起 Authentik 账号绑定（需已登录）
+    """
+    conf = AuthentikAuth.get_authentik_config()
+    if not conf.get("issuer") or not conf.get("client_id"):
+        session["authentik_notice"] = {"ok": False, "msg": "请先填写并保存 Authentik Issuer 地址和 Client ID"}
+        return redirect('/web#basic')
+    auth_url, session_payload, err = AuthentikAuth.build_authorize_url(
+        callback_url=_get_authentik_callback_url(),
+        mode="bind",
+        next_page="basic",
+        cfg=conf,
+    )
+    if err or not auth_url:
+        session["authentik_notice"] = {"ok": False, "msg": err or "发起 Authentik 绑定失败"}
+        return redirect('/web#basic')
+    session["authentik_oidc"] = session_payload
+    return redirect(auth_url)
+
+
+@App.route('/auth/authentik/callback', methods=['GET'])
+def authentik_callback():
+    """
+    处理 Authentik OIDC 授权回调（登录或绑定）
+    """
+    oidc_state = session.pop("authentik_oidc", None)
+    mode = (oidc_state or {}).get("mode") or "login"
+
+    oauth_error = request.args.get("error")
+    if oauth_error:
+        desc = request.args.get("error_description") or oauth_error
+        msg = f"Authentik 授权失败：{desc}"
+        if mode == "bind" and current_user.is_authenticated:
+            session["authentik_notice"] = {"ok": False, "msg": msg}
+            return redirect('/web#basic')
+        session["authentik_login_err"] = msg
+        return redirect('/')
+
+    code = request.args.get("code") or ""
+    state = request.args.get("state") or ""
+    claims, err = AuthentikAuth.exchange_and_get_userinfo(code=code, state=state, session_payload=oidc_state)
+
+    if mode == "bind":
+        if not current_user.is_authenticated:
+            session["authentik_login_err"] = "登录状态已失效，请重新登录后再绑定 Authentik"
+            return redirect('/')
+        if err or not claims:
+            session["authentik_notice"] = {"ok": False, "msg": err or "获取 Authentik 用户信息失败"}
+            return redirect('/web#basic')
+        conf = AuthentikAuth.get_authentik_config()
+        binding = AuthentikAuth.save_binding(claims, issuer=conf.get("issuer"))
+        display_name = binding.get("username") or binding.get("email") or binding.get("sub")
+        session["authentik_notice"] = {"ok": True, "msg": f"Authentik 账号 {display_name} 绑定成功"}
+        return redirect('/web#basic')
+
+    if not AuthentikAuth.is_authentik_enabled():
+        session["authentik_login_err"] = "Authentik 登录未启用"
+        return redirect('/')
+    if err or not claims:
+        session["authentik_login_err"] = err or "Authentik 登录校验失败"
+        return redirect('/')
+
+    ok, verify_err = AuthentikAuth.verify_bound_user(claims)
+    if not ok:
+        session["authentik_login_err"] = verify_err
+        return redirect('/')
+
+    user_info = ProUser().get(0)
+    if not user_info:
+        session["authentik_login_err"] = "系统未找到主管理员账号"
+        return redirect('/')
+
+    login_user(user_info)
+    session.permanent = True
+    Config().current_user = user_info.username
+    MediaServer().init_config()
+    next_page = str((oidc_state or {}).get("next") or "").lstrip("/")
+    if next_page and next_page != 'web' and "://" not in next_page and not next_page.startswith("//"):
+        return redirect('/web#' + next_page)
+    return redirect('/web')
 
 
 @App.route('/web', methods=['POST', 'GET'])
@@ -921,7 +1039,12 @@ def basic():
                            CurrentUser=current_user,
                            ScraperNfo=ScraperConf.get("scraper_nfo") or {},
                            ScraperPic=ScraperConf.get("scraper_pic") or {},
-                           TmdbDomains=TMDB_API_DOMAINS)
+                           TmdbDomains=TMDB_API_DOMAINS,
+                           AuthentikConf=AuthentikAuth.get_authentik_config(),
+                           AuthentikBinding=AuthentikAuth.get_binding(),
+                           AuthentikDisableLocal=AuthentikAuth.is_local_login_disabled(),
+                           AuthentikCallbackUrl=_get_authentik_callback_url(),
+                           AuthentikNotice=session.pop("authentik_notice", None))
 
 
 # 自定义识别词设置页面
@@ -1029,18 +1152,6 @@ def notification():
                            Switchs=Switchs,
                            ClientCount=len(MessageClients),
                            MessageClients=MessageClients)
-
-
-# 用户管理页面
-@App.route('/users', methods=['POST', 'GET'])
-@login_required
-def users():
-    Users = WebAction().get_users().get("result")
-    TopMenus = WebAction().get_top_menus().get("menus")
-    return render_template("setting/users.html",
-                           Users=Users,
-                           UserCount=len(Users),
-                           TopMenus=TopMenus)
 
 
 # 过滤规则设置页面

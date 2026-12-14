@@ -180,6 +180,8 @@ class SystemConfigKey(Enum):
     MikanSubscriptions = "MikanSubscriptions"
     MikanDefaultSetting = "MikanDefaultSetting"
     MikanHistory = "MikanHistory"
+    # Authentik OIDC 绑定信息
+    AuthentikBinding = "AuthentikBinding"
 
 # 处理进度Key字典
 class ProgressKey(Enum):

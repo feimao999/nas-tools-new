@@ -49,6 +49,7 @@ from app.utils import StringUtils, EpisodeFormat, RequestUtils, PathUtils, \
 from app.utils.types import RmtMode, OsType, SearchType, SyncType, MediaType, MovieTypes, TvTypes, \
     EventType, SystemConfigKey, RssType
 from config import RMT_MEDIAEXT, RMT_SUBEXT, RMT_AUDIO_TRACK_EXT, Config
+from web.backend import authentik as AuthentikAuth
 from web.backend.search_torrents import search_medias_for_web, search_media_by_message
 from web.backend.pro_user import ProUser
 from web.backend.web_utils import WebUtils
@@ -85,6 +86,8 @@ class WebAction:
             "reset_db_version": self.__reset_db_version,
             "logout": self.__logout,
             "update_config": self.__update_config,
+            "authentik_test": self.__authentik_test,
+            "authentik_unbind": self.__authentik_unbind,
             "get_ai_models": self.__get_ai_models,
             "update_directory": self.__update_directory,
             "add_or_edit_sync_path": self.__add_or_edit_sync_path,
@@ -96,7 +99,6 @@ class WebAction:
             "re_identification": self.re_identification,
             "media_info": self.__media_info,
             "test_connection": self.__test_connection,
-            "user_manager": self.__user_manager,
             "refresh_rss": self.__refresh_rss,
             "delete_tmdb_cache": self.__delete_tmdb_cache,
             "movie_calendar_data": self.__movie_calendar_data,
@@ -177,7 +179,6 @@ class WebAction:
             "get_unknown_list_by_page": self.get_unknown_list_by_page,
             "truncate_transfer_unknown": self.truncate_transfer_unknown,
             "get_customwords": self.get_customwords,
-            "get_users": self.get_users,
             "get_filterrules": self.get_filterrules,
             "get_downloading": self.get_downloading,
             "test_site": self.__test_site,
@@ -1304,8 +1305,34 @@ class WebAction:
         # 保存配置
         if not config_test:
             Config().save_config(cfg)
+            AuthentikAuth.clear_discovery_cache()
 
         return {"code": 0}
+
+    @staticmethod
+    def __authentik_test(data):
+        """
+        测试 Authentik OIDC 连通性
+        """
+        override = {}
+        if isinstance(data, dict):
+            if "authentik.issuer" in data:
+                override["issuer"] = data.get("authentik.issuer")
+            elif "issuer" in data:
+                override["issuer"] = data.get("issuer")
+            if "authentik.client_id" in data:
+                override["client_id"] = data.get("authentik.client_id")
+            elif "client_id" in data:
+                override["client_id"] = data.get("client_id")
+        return AuthentikAuth.test_connection(cfg_override=override)
+
+    @staticmethod
+    def __authentik_unbind():
+        """
+        解除 Authentik 账号绑定
+        """
+        AuthentikAuth.clear_binding()
+        return {"code": 0, "msg": "已解除 Authentik 账号绑定"}
 
     @staticmethod
     def __get_ai_models(data):
@@ -1754,26 +1781,6 @@ class WebAction:
                 ExceptionUtils.exception_traceback(e)
             return {"code": 0 if ret else 1}
         return {"code": 0}
-
-    @staticmethod
-    def __user_manager(data):
-        """
-        用户管理
-        """
-        oper = data.get("oper")
-        name = data.get("name")
-        if oper == "add":
-            password = generate_password_hash(str(data.get("password")))
-            pris = data.get("pris")
-            if isinstance(pris, list):
-                pris = ",".join(pris)
-            ret = ProUser().add_user(name, password, pris)
-        else:
-            ret = ProUser().delete_user(name)
-
-        if ret == 1 or ret:
-            return {"code": 0, "success": False}
-        return {"code": -1, "success": False, 'message': '操作失败'}
 
     @staticmethod
     def __refresh_rss(data):
@@ -4123,18 +4130,6 @@ class WebAction:
             "code": 0,
             "result": groups
         }
-
-    @staticmethod
-    def get_users():
-        """
-        查询所有用户
-        """
-        user_list = ProUser().get_users()
-        Users = []
-        for user in user_list:
-            pris = str(user.PRIS).split(",")
-            Users.append({"id": user.ID, "name": user.NAME, "pris": pris})
-        return {"code": 0, "result": Users}
 
     @staticmethod
     def get_filterrules():

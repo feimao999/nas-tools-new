@@ -7,6 +7,7 @@ from app.sites import Sites
 from app.utils import TokenCache
 from config import Config
 from web.action import WebAction
+from web.backend import authentik as AuthentikAuth
 from web.backend.pro_user import ProUser
 from web.security import require_auth, login_required, generate_access_token
 
@@ -82,6 +83,8 @@ class UserLogin(Resource):
         """
         用户登录
         """
+        if AuthentikAuth.is_local_login_disabled():
+            return {"code": 1, "success": False, "message": "已禁用本地账号密码登录"}
         args = self.parser.parse_args()
         username = args.get('username')
         password = args.get('password')
@@ -135,31 +138,6 @@ class UserInfo(ClientResource):
                 "userpris": str(user_info.pris).split(",")
             }
         }
-
-
-@user.route('/manage')
-class UserManage(ClientResource):
-    parser = reqparse.RequestParser()
-    parser.add_argument('oper', type=str, help='操作类型（add 新增/del删除）', location='form', required=True)
-    parser.add_argument('name', type=str, help='用户名', location='form', required=True)
-    parser.add_argument('pris', type=str, help='权限', location='form')
-
-    @user.doc(parser=parser)
-    def post(self):
-        """
-        用户管理
-        """
-        return WebAction().api_action(cmd='user_manager', data=self.parser.parse_args())
-
-
-@user.route('/list')
-class UserList(ClientResource):
-    @staticmethod
-    def post():
-        """
-        查询所有用户
-        """
-        return WebAction().api_action(cmd='get_users')
 
 
 @user.route('/auth')

@@ -62,32 +62,56 @@
             <img src="../static/img/logo/logo-blue.png" height="60" alt="">
           </a>
         </div>
-        <label class="form-label">用户名</label>
-        <div class="input-icon mb-3">
-            <span class="input-icon-addon">
-              {{ SVG.user() }}
-            </span>
-          <input type="text" name="username" class="form-control {% if err_msg %}is-invalid{% endif %}"
-                 placeholder="admin" value="" autocomplete="off">
-        </div>
-        <label class="form-label">密码</label>
-        <div class="input-icon">
-            <span class="input-icon-addon">
-              {{ SVG.keyboard() }}
-            </span>
-          <input type="password" class="form-control {% if err_msg %}is-invalid{% endif %}" name="password"
-                 placeholder="password" autocomplete="off">
-        </div>
-        <div class="invalid-feedback mb-3" id="login_retmsg" style="display:block">{{ err_msg }}</div>
-        <div class="mb-3">
-          <label class="form-check">
-            <input type="checkbox" name="remember" class="form-check-input" checked/>
-            <span class="form-check-label">保持登录</span>
-          </label>
-        </div>
-        <div class="form-footer">
-          <button type="submit" class="btn btn-primary w-100">登录</button>
-        </div>
+        {% if not disable_local_login %}
+          <label class="form-label">用户名</label>
+          <div class="input-icon mb-3">
+              <span class="input-icon-addon">
+                {{ SVG.user() }}
+              </span>
+            <input type="text" name="username" class="form-control {% if err_msg %}is-invalid{% endif %}"
+                   placeholder="admin" value="" autocomplete="off">
+          </div>
+          <label class="form-label">密码</label>
+          <div class="input-icon">
+              <span class="input-icon-addon">
+                {{ SVG.keyboard() }}
+              </span>
+            <input type="password" class="form-control {% if err_msg %}is-invalid{% endif %}" name="password"
+                   placeholder="password" autocomplete="off">
+          </div>
+          <div class="invalid-feedback mb-3" id="login_retmsg" style="display:block">{{ err_msg }}</div>
+          <div class="mb-3">
+            <label class="form-check">
+              <input type="checkbox" name="remember" class="form-check-input" checked/>
+              <span class="form-check-label">保持登录</span>
+            </label>
+          </div>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary w-100">登录</button>
+          </div>
+        {% else %}
+          {% if err_msg %}
+            <div class="alert alert-danger mb-3" role="alert">{{ err_msg }}</div>
+          {% endif %}
+          {% if not authentik_enabled %}
+            <div class="alert alert-warning mb-3" role="alert">
+              已通过环境变量禁用本地账号密码登录，但当前尚未启用 Authentik 登录。请先将 Docker 环境变量
+              <code>NASTOOL_DISABLE_LOCAL_LOGIN</code> 改回 <code>false</code> 并重启容器。
+            </div>
+          {% endif %}
+        {% endif %}
+        {% if authentik_enabled %}
+          {% if not disable_local_login %}
+            <div class="hr-text">或</div>
+          {% endif %}
+          <div class="form-footer {% if disable_local_login %}mt-2{% endif %}">
+            <a href="/auth/authentik/login{% if GoPage %}?next={{ GoPage|urlencode }}{% endif %}"
+               class="btn {% if disable_local_login %}btn-primary{% else %}btn-outline-primary{% endif %} w-100">
+              {{ SVG.link("me-2") }}
+              {{ authentik_button_text or "使用 Authentik 登录" }}
+            </a>
+          </div>
+        {% endif %}
       </div>
     </form>
   </div>

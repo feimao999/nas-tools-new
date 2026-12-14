@@ -225,3 +225,16 @@ laboratory:
   simplify_library_notification: false
   # 《使用Cloudflare Worker搭建Telegram Bot Api 代理》https://www.yuque.com/u21363723/nt6hcz/whq99ankmn87arcq?singleDoc
   telegram_domain: https://api.telegram.org
+
+# 【Authentik OIDC 登录配置】
+authentik:
+  # 【启用 Authentik 登录】：开启后登录页会显示 Authentik 登录按钮
+  enable: false
+  # 【OIDC Issuer / Discovery 地址】：在 Authentik OAuth2/OpenID 提供程序中获取的发布者地址（如 https://auth.example.com/application/o/nastool/）
+  issuer: ""
+  # 【Client ID】：Authentik 提供程序中的客户端 ID
+  client_id: ""
+  # 【Client Secret】：Authentik 提供程序中的客户端密钥
+  client_secret: ""
+  # 【登录按钮文字】：登录页显示的按钮名称
+  button_text: "使用 Authentik 登录"

@@ -122,6 +122,11 @@ def _ensure_stubs():
             "BrushDeleteType": MagicMock(),
             "OsType": MagicMock(),
         },
+        "web.backend.authentik": {
+            "clear_discovery_cache": MagicMock(),
+            "test_connection": MagicMock(),
+            "clear_binding": MagicMock(),
+        },
         "web.backend.pro_user": {"ProUser": MagicMock},
         "web.backend.search_torrents": {
             "search_medias_for_web": MagicMock,
